@@ -38,6 +38,7 @@ struct ExperimentalParameters {
 
 struct ReconstructionParameters {
     string mask_filename;
+    string background_filename;
     string data_filename_template;
     string hdf5_dataset_name;
     string xparm_filename;
@@ -62,6 +63,7 @@ struct ReconstructionParameters {
             hdf5_dataset_name(""),
             output_filename(""),
             mask_filename(""),
+            background_filename(""),
             first_image(1),
             last_image(numeric_limits<size_t>::max()),
             number_of_pixels{701,701,701},
