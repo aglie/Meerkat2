@@ -58,6 +58,7 @@ public:
 
 bool file_exists(const string& filename);
 string format_template(string, size_t);
+vector<float> load_scales(const string& filename);
 
 class Microstep {
 public:

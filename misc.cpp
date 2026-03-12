@@ -28,4 +28,29 @@ string format_template(string format, size_t N) {
     formatted_n << setfill('0') << setw(m.length()) << N;
 
     return regex_replace(format, r, formatted_n.str());
-}
+    }
+
+    vector<float> load_scales(const string& filename) {
+    if (filename == "")
+        return {};
+
+    ifstream in(filename);
+    if (!in)
+        throw FileNotFound(filename);
+
+    vector<float> scales;
+    string line;
+    while (getline(in, line)) {
+        stringstream ss(line);
+        string value;
+        while (getline(ss, value, ',')) {
+            if (value.empty()) continue;
+            try {
+                scales.push_back(stof(value));
+            } catch (const std::invalid_argument& e) {
+                // Skip non-numeric values
+            }
+        }
+    }
+    return scales;
+    }

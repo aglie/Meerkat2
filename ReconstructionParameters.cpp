@@ -216,6 +216,8 @@ ReconstructionParameters load_refinement_parameters(string filename) {
             in >> par.mask_filename;
         else if (keyword == "BACKGROUND")
             in >> par.background_filename;
+        else if (keyword == "SCALES")
+            in >> par.scales_filename;
         else if (keyword == "FIRST_FRAME")
             in >> par.first_image;
         else if (keyword == "LAST_FRAME")

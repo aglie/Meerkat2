@@ -33,6 +33,8 @@ void reconstruct_data(ReconstructionParameters& par) {
     measured_frames->load_mask(par.mask_filename);
     measured_frames->load_background(par.background_filename);
 
+    auto scales = load_scales(par.scales_filename);
+
 
     OutputData out(par);
 
@@ -67,12 +69,17 @@ void reconstruct_data(ReconstructionParameters& par) {
 
         t1 = chrono::system_clock::now();
 
+        float current_scale = 1.0;
+        size_t frame_index = (measured_frames->current_frame_no() - par.first_image) / par.frame_increment;
+        if (frame_index < scales.size())
+            current_scale = scales[frame_index];
+
         if(par.microsteps[2] == 1) //  should be kicking away frame microstepping and removing one indirection in the orientation matrix. Doesn't seem to add anything to the speed.
         {
             auto lab2hkl_mat = pixel_to_hkl_matrix(exp, measured_frames->current_frame_no());
             for(size_t ind=0; ind<Nx*Ny; ind+=1)
                     if(measured_frames->should_reconstruct(ind)) {
-                        corrected_frame_dt I = (measured_frames->current_frame(ind) - measured_frames->current_background(ind)) * inv_corrections[ind];
+                        corrected_frame_dt I = (measured_frames->current_frame(ind) * current_scale - measured_frames->current_background(ind)) * inv_corrections[ind];
                         {
                             int indices[3];
                             to_index(par,
@@ -99,7 +106,7 @@ void reconstruct_data(ReconstructionParameters& par) {
                     for(size_t x=xt; x<xt+tile_size && x<Nx; ++x )
                         for(size_t y=yt; y<yt+tile_size && y<Ny; ++y)
                             if(measured_frames->should_reconstruct(x, y)) {
-                                corrected_frame_dt I = (measured_frames->current_frame(x, y) - measured_frames->current_background(x, y)) * inv_corrections[x*Ny+y];
+                                corrected_frame_dt I = (measured_frames->current_frame(x, y) * current_scale - measured_frames->current_background(x, y)) * inv_corrections[x*Ny+y];
                                 for(size_t microstep=0; microstep < ms_f.number; microstep += 1)
                                 {
                                     int indices[3];
