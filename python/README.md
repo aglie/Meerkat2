@@ -239,3 +239,34 @@ geometry. mdx2 can index absorption by detector position because it works at one
 geometry. **Combining sweeps taken at different detector swings needs absorption parameterized
 in the crystal frame** -- by exit direction, which is what the spherical harmonics of SADABS and
 AIMLESS are for -- rather than in detector coordinates.
+
+
+## Merging the two runs
+
+Fit each dataset **separately**. Within one dataset the geometry is fixed, so `a(x, y, phi)` is
+properly parameterized; the objection above only applies to sharing one `a` across two swings.
+`fit_absorption.py` and `export_maps.py` each take a single table and make no cross-dataset
+assumption, so their output is sound as it stands.
+
+What separate fits do not give you is a common scale. Each is gauge-fixed to `mean(a*b) = 1`
+over *its own* observations, so the two maps float independently and a relative scale has to
+come from the region they both measured.
+
+On the Si data the two maps overlap on 3.0 M voxels (1.4% of the grid), and there:
+
+    relative scale high/long = 0.5027    ->    multiply the high map by 1.989
+
+**That is the factor of 2 already in the existing workflow** (`double.mrk` applies `SCALES 2` to
+the high run before merging). The scaling model recovers it from the data alone, to within 0.5%,
+having been told nothing about exposure times. It is a good check on the whole chain.
+
+The overlap also gives a reproducibility measure for free -- two independent measurements of the
+same crystal, which is what mdx2 calls CC_Rep:
+
+    CC on the overlap  = +0.9884   (+0.9834 in log space)
+    per-voxel agreement after scaling: 4.0% robust sigma
+
+To merge, feed the two `signal_abs_run_0.h5` maps to the existing merge step with the scales
+`1 1.989` rather than pre-doubling. Note the merge should be inverse-variance weighted to be
+correct, and the Yell format carries no errors, so a proper merge wants to go back to the
+tables. Merging maps is an approximation, if a good one at this level of agreement.
