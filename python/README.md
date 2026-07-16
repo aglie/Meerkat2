@@ -19,9 +19,24 @@ come: absorption `a`, the detector flat field `d`, and merging to a final map.
 
 ## Usage
 
+Fit the scale alone:
+
 ```bash
 python fit_scale.py table_run_0.h5 --laue m-3m --out scale_run_0.h5
 ```
+
+Fit scale and background, and write dense 3D maps back out in the old Yell format, readable by
+anything that reads a normal meerkat2 reconstruction:
+
+```bash
+python export_maps.py table_run_0.h5 --signal signal.h5 --background background.h5
+```
+
+The model is `I = b(φ)·I₀ + c(s)`, so the signal map holds `I₀ = (I − c)/b` and the background
+map holds `c`. The fit only ever sees the well behaved subset, but `b` and `c` are then applied
+to every run, so the maps cover the same voxels the classic reconstruction does. Both maps are
+masked to the measured voxels — 3.6% of a 601³ grid on the Si data — so they can be compared or
+added without claiming a background where nothing was measured.
 
 ## Where the redundancy comes from
 
