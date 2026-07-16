@@ -192,3 +192,50 @@ only on where a photon lands, never on φ, so a background is a *static* functio
 — exactly the subspace the static part of `a` lives in. Fitting both at once will need the
 `a`-static/`c` competition resolved, most likely by adding `d(x,y)` as its own term with `a`
 restrained to be the part that actually moves with φ.
+
+
+## Two datasets, and what cross-checks they permit
+
+`03_Si_21AS102_long` and `04_Si_21AS102_high` are the same crystal, the same beam and the same
+360 degree scan, differing only in that the detector is swung from ~19 deg to ~48 deg. That
+makes them an unusually good test: quantities that belong to the crystal must agree between the
+two fits, which share no information whatsoever.
+
+| | long (19 deg) | high (48 deg) |
+|---|---|---|
+| runs | 8.34 M | 17.68 M |
+| observations after cuts | 7.76 M | 16.43 M |
+| distinct voxels under m-3m | 351 k | 1.31 M |
+| mean multiplicity | 22.1 | 12.5 |
+| held-out chi2, `b` alone | 4.79 | 3.78 |
+| held-out chi2, `b`+`a` 6x6x8 | 1.99 | 1.22 |
+| held-out chi2, `b`+`a` 10x10x12 | 1.66 | 1.14 |
+| held-out chi2, `b`+`a` 16x16x18 | 1.37 | **1.10** |
+| unconstrained control points at 16x16x18 | 7 | **0** |
+
+The high-angle data is the better behaved of the two: more of it, over four times the reciprocal
+space, and the detector is fully illuminated so no control point goes unconstrained.
+
+**`b(phi)` agrees across the two, r = +0.971.** This is the strongest evidence in the project
+that the model is measuring something real: the illuminated volume belongs to the crystal and
+the beam, neither of which moved, and two entirely independent fits recover the same curve. Its
+*amplitude* differs by 1.63x, which is a gauge artifact rather than physics -- `a` is normalised
+to average one over its control grid, but observations do not cover the detector uniformly and
+the two geometries weight it differently, so the `a`/`b` split lands in a different place. Only
+the product is meaningful.
+
+**`a` does not agree across the two, and should not.** The static parts correlate at only +0.54
+and the phi-varying parts at +0.35. That is expected once the parameterization is taken
+seriously: `a(x, y, phi)` is indexed by *detector* position, but absorption physically depends
+on the direction the diffracted beam leaves the *crystal*. Swinging the detector re-points every
+pixel, so the same (x, y) probes a different exit direction in the two datasets and `a` is
+simply not the same function. The same goes for the static part: a fixed pixel sees a different
+2-theta, hence a different background, at the two swings.
+
+So the earlier claim in this file that the static part of `a` "is mdx2's detector flat field" is
+too strong. Were it purely the flat field it would be a property of the physical pixels and
+would agree; at +0.54 it is roughly half flat field and half something that follows the
+geometry. mdx2 can index absorption by detector position because it works at one fixed
+geometry. **Combining sweeps taken at different detector swings needs absorption parameterized
+in the crystal frame** -- by exit direction, which is what the spherical harmonics of SADABS and
+AIMLESS are for -- rather than in detector coordinates.
