@@ -228,3 +228,123 @@ def test_sampling_and_counting_masks():
         filters.sampling_mask(np.array([1, 500, 200000]), max_pixels=5000), [True, True, False])
     np.testing.assert_array_equal(
         filters.counting_mask(np.array([0.0, 5.0, 50.0]), min_counts=10), [False, False, True])
+
+
+# --- background / offset ---------------------------------------------------------------
+
+from mdx import background
+
+
+def make_data_with_background(n_groups=600, n_obs=60000, seed=11, bkg_frac=0.30,
+                              b_amp=0.2, noise=True):
+    """Observations of I = b(phi)*I0 + c(s), with a background we chose ourselves."""
+    rng = np.random.default_rng(seed)
+    frames = rng.uniform(1, 3600, n_obs)
+    group = rng.integers(0, n_groups, n_obs)
+    s_of_group = rng.uniform(0.2, 1.8, n_groups)
+    s = s_of_group[group]
+    i0_true = rng.uniform(100, 400, n_groups)
+
+    b_true = 1.0 + b_amp * np.sin(2 * np.pi * frames / 3600)
+    c_true = bkg_frac * i0_true.mean() * (0.4 + np.exp(-2.0 * s))   # smooth, positive, decaying
+    clean = b_true * i0_true[group] + c_true
+    if noise:
+        counts = rng.poisson(np.clip(clean, 1, None))
+        intensity, sigma = counts.astype(float), np.sqrt(np.clip(counts, 1, None))
+    else:
+        intensity, sigma = clean, np.ones(n_obs)
+    return intensity, sigma, frames, s, group, n_groups, i0_true, b_true, c_true
+
+
+def test_reciprocal_magnitude_cubic():
+    # for a cubic cell |s| = sqrt(h^2+k^2+l^2)/a
+    hkl = np.array([[1.0, 0, 0], [1.0, 1, 0], [2.0, 0, 0]])
+    got = background.reciprocal_magnitude(hkl, [5.0, 5.0, 5.0, 90, 90, 90])
+    np.testing.assert_allclose(got, np.array([1.0, np.sqrt(2), 2.0]) / 5.0, rtol=1e-12)
+
+
+def test_chebyshev_design_reproduces_polynomials():
+    s = np.linspace(0, 2, 50)
+    C = background.chebyshev_design(s, 5, (0, 2))
+    x = 2 * s / 2 - 1
+    np.testing.assert_allclose(C[:, 0], 1.0)
+    np.testing.assert_allclose(C[:, 1], x, atol=1e-12)
+    np.testing.assert_allclose(C[:, 2], 2 * x**2 - 1, atol=1e-12)
+
+
+def test_enforce_positive_touches_zero():
+    s_grid = np.linspace(0, 2, 200)
+    C = background.chebyshev_design(s_grid, 6, (0, 2))
+    coeffs, *_ = np.linalg.lstsq(C, 5.0 - 3.0 * s_grid, rcond=None)   # goes negative
+    fixed = background.enforce_positive(coeffs, C, gauge_min_zero=True)
+    f = C @ fixed
+    assert f.min() >= -1e-8
+    np.testing.assert_allclose(f.min(), 0.0, atol=1e-6)
+
+
+def test_recovers_planted_background_and_scale():
+    """The whole point: find a background we planted, without eating the signal."""
+    I, sig, fr, s, g, ng, i0_true, b_true, c_true = make_data_with_background()
+    res = scaling.refine_scale_and_background(
+        I, sig, fr, s, g, ng, n_control=25, alpha=0.1, n_cheb=13,
+        lam_offset=1e-4, fit_g=False, n_cycles=25)
+
+    ratio = res.scale / b_true
+    assert ratio.std() / ratio.mean() < 0.03, "scale not recovered"
+    # the offset is only pinned up to the min-zero gauge, so compare its shape
+    dc = (res.offset - c_true)
+    assert np.abs(dc - dc.mean()).std() / c_true.mean() < 0.15, "background shape not recovered"
+
+
+def test_background_does_not_eat_the_signal():
+    """With no background present, the offset should stay small rather than invent one."""
+    I, sig, fr, s, g, ng, i0_true, b_true, _ = make_data_with_background(bkg_frac=0.0)
+    res = scaling.refine_scale_and_background(
+        I, sig, fr, s, g, ng, n_control=25, alpha=0.1, n_cheb=13,
+        lam_offset=1.0, fit_g=False, n_cycles=20)
+    assert res.offset.max() < 0.15 * I.mean(), "offset ate signal that was not background"
+
+
+def test_offset_is_not_multiplied_by_the_illuminated_volume():
+    """The structural claim: c sits outside b, so a wobbling crystal must not move it.
+
+    Build data where the background is genuinely constant in phi while b swings hard. If the
+    model wrongly scaled c by b it could not fit this, and chi^2 would suffer.
+    """
+    I, sig, fr, s, g, ng, *_ = make_data_with_background(b_amp=0.35, bkg_frac=0.5)
+    res = scaling.refine_scale_and_background(
+        I, sig, fr, s, g, ng, n_control=25, alpha=0.1, n_cheb=13,
+        lam_offset=1e-4, fit_g=False, n_cycles=25)
+    assert res.chi2 < 2.0
+
+
+def test_positivity_keeps_the_offset_non_negative():
+    I, sig, fr, s, g, ng, *_ = make_data_with_background(bkg_frac=0.05)
+    res = scaling.refine_scale_and_background(
+        I, sig, fr, s, g, ng, n_control=25, alpha=0.1, n_cheb=13,
+        lam_offset=1e-3, fit_g=False, positive=True, n_cycles=15)
+    assert res.offset.min() >= -1e-6
+
+
+def test_absolute_background_level_is_recovered_without_the_mdx2_gauge():
+    """The level, not just the shape, provided we do not throw it away.
+
+    A radial offset is separable from the spherically averaged signal only because I_0 is
+    multiplied by b and the offset is not, so the whole lever is b's swing. Given that lever the
+    absolute level is measurable -- unless mdx2's min-zero gauge subtracts it first.
+    """
+    I, sig, fr, s, g, ng, _, _, c_true = make_data_with_background(bkg_frac=0.30, b_amp=0.2)
+    res = scaling.refine_scale_and_background(
+        I, sig, fr, s, g, ng, n_control=25, alpha=0.1, n_cheb=13, lam_offset=1e-4,
+        fit_g=False, gauge_min_zero=False, n_cycles=40)
+    assert np.abs(res.offset.mean() / c_true.mean() - 1) < 0.15, (
+        f"absolute level off: got {res.offset.mean():.3f}, planted {c_true.mean():.3f}")
+
+
+def test_mdx2_gauge_destroys_the_absolute_level():
+    """Pins down the trap: with the gauge on, a large background is reported as almost none."""
+    I, sig, fr, s, g, ng, _, _, c_true = make_data_with_background(bkg_frac=0.30, b_amp=0.2)
+    res = scaling.refine_scale_and_background(
+        I, sig, fr, s, g, ng, n_control=25, alpha=0.1, n_cheb=13, lam_offset=1e-4,
+        fit_g=False, gauge_min_zero=True, n_cycles=40)
+    assert res.offset.mean() < 0.5 * c_true.mean()

@@ -183,3 +183,120 @@ def refine_scale(intensity, sigma, frame, group, n_groups,
     merged, _ = merge(intensity[keep], sigma[keep], scale[keep], group[keep], n_groups)
     return ScaleResult(control=control, x=x, scale=scale, merged=merged, keep=keep,
                        chi2=float(history[-1]["chi2"]), history=history)
+
+
+@dataclass
+class ScaleBackgroundResult:
+    control: np.ndarray          # frame number of each b control point
+    x: np.ndarray                # fitted b at those control points
+    scale: np.ndarray            # b of each observation
+    offset: np.ndarray           # c of each observation
+    coeffs: np.ndarray           # Chebyshev coefficients of f(s)
+    s_range: tuple               # the s interval the polynomials were built on
+    g_control: np.ndarray        # frame number of each g control point
+    g_x: np.ndarray              # fitted g at those control points
+    merged: np.ndarray
+    keep: np.ndarray
+    chi2: float
+    history: list = field(default_factory=list)
+
+    def f_of_s(self, s):
+        from .background import chebyshev_design
+        return chebyshev_design(np.atleast_1d(s), len(self.coeffs), self.s_range) @ self.coeffs
+
+
+def refine_scale_and_background(
+        intensity, sigma, frame, s, group, n_groups,
+        n_control=37, alpha=1.0, n_cycles=15,
+        n_cheb=13, lam_offset=1.0, fit_g=True, n_g_control=13, alpha_g=10.0,
+        positive=True, gauge_min_zero=False, outlier_sigma=5.0, frame_range=None,
+        verbose=False):
+    """Refine ``I = b(phi) * I_0 + g(phi) * f(s)`` jointly.
+
+    The offset does not see ``b``: the background does not care how much crystal is in the
+    beam. See :mod:`mdx.background` for why ``lam_offset`` is load bearing rather than
+    cosmetic, and why the result has to be checked against it.
+    """
+    from .background import chebyshev_design, enforce_positive, fit_offset_profiled
+
+    intensity = np.asarray(intensity, dtype=np.float64)
+    sigma = np.asarray(sigma, dtype=np.float64)
+    frame = np.asarray(frame, dtype=np.float64)
+    s = np.asarray(s, dtype=np.float64)
+    if np.any(sigma <= 0):
+        raise ValueError("all sigmas must be positive; filter out zero-count runs first")
+
+    lo, hi = frame_range if frame_range is not None else (frame.min(), frame.max())
+    control = np.linspace(lo, hi, n_control)
+    M = interpolation_operator(frame, control)
+    B = second_derivative_operator(n_control)
+
+    g_control = np.linspace(lo, hi, n_g_control)
+    Mg = interpolation_operator(frame, g_control)
+    Bg = second_derivative_operator(n_g_control)
+
+    s_range = (float(s.min()), float(s.max()))
+    C = chebyshev_design(s, n_cheb, s_range)
+    s_grid = np.linspace(s_range[0], s_range[1], 400)
+    C_grid = chebyshev_design(s_grid, n_cheb, s_range)
+
+    x = np.ones(n_control)
+    g_x = np.ones(n_g_control)
+    coeffs = np.zeros(n_cheb)
+    keep = np.ones(len(intensity), dtype=bool)
+    history = []
+
+    for cycle in range(n_cycles):
+        b = M @ x
+        g = Mg @ g_x
+        c = g * (C @ coeffs)
+
+        # Merge. From I = b*I_0 + c the observation on the common scale is (I - c)/b, which is
+        # mdx2's equation 5 with scale b and offset c.
+        merged, _ = merge(intensity[keep] - c[keep], sigma[keep], b[keep], group[keep], n_groups)
+
+        z = ((intensity - c) / b - merged[group]) / (sigma / b)
+        finite = np.isfinite(merged[group])
+        keep = finite & (np.abs(z) <= outlier_sigma) if outlier_sigma else finite.copy()
+        i0 = merged[group]
+
+        # b, with the offset moved to the right hand side (mdx2 Table 2, row b).
+        x = _fit_scale(intensity[keep] - c[keep], sigma[keep], i0[keep], M[keep], B, alpha)
+        x = x / np.mean(M[keep] @ x)
+        b = M @ x
+
+        # f(s), with I_0 profiled out rather than alternated against; see the note in
+        # mdx.background.fit_offset_profiled for why alternating is hopeless here.
+        gk = np.unique(group[keep], return_inverse=True)[1]
+        coeffs = fit_offset_profiled(intensity[keep], sigma[keep], b[keep], g[keep],
+                                     C[keep], gk, int(gk.max()) + 1, lam_offset)
+        resid = intensity - b * i0
+        if positive:
+            coeffs = enforce_positive(coeffs, C_grid, gauge_min_zero=gauge_min_zero)
+        f = C @ coeffs
+
+        if fit_g:
+            g_x = _fit_scale(resid[keep], sigma[keep], f[keep], Mg[keep], Bg, alpha_g)
+            # g and f are degenerate against a common factor; pin g's mean at one.
+            mean_g = np.mean(Mg[keep] @ g_x)
+            if mean_g > 0:
+                g_x = g_x / mean_g
+                coeffs = coeffs * mean_g
+            g = Mg @ g_x
+            f = C @ coeffs
+
+        c = g * f
+        chi2 = np.mean(((intensity[keep] - b[keep] * i0[keep] - c[keep]) / sigma[keep]) ** 2)
+        history.append({"cycle": cycle, "chi2": float(chi2), "n_used": int(keep.sum())})
+        if verbose:
+            print(f"  cycle {cycle}: chi2={chi2:9.4f}  used={keep.sum():>9d}  "
+                  f"b in [{b[keep].min():.3f}, {b[keep].max():.3f}]  "
+                  f"c in [{c[keep].min():.4g}, {c[keep].max():.4g}]")
+
+    b, g = M @ x, Mg @ g_x
+    c = g * (C @ coeffs)
+    merged, _ = merge(intensity[keep] - c[keep], sigma[keep], b[keep], group[keep], n_groups)
+    return ScaleBackgroundResult(
+        control=control, x=x, scale=b, offset=c, coeffs=coeffs, s_range=s_range,
+        g_control=g_control, g_x=g_x, merged=merged, keep=keep,
+        chi2=float(history[-1]["chi2"]), history=history)

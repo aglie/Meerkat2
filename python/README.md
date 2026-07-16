@@ -14,8 +14,8 @@ piecewise-linear function on a grid of control points, kept smooth by Tikhonov r
 Because both the model and the merged intensity `I₀` are unknown, the fit alternates: merge the
 equivalent observations with the model held fixed, then fit the model with `I₀` held fixed.
 
-**Implemented so far: `b`, the illuminated volume.** Still to come: `a`, `c`, `d`, and merging
-to a final map.
+**Implemented so far: `b`, the illuminated volume, and `c`, the background offset.** Still to
+come: absorption `a`, the detector flat field `d`, and merging to a final map.
 
 ## Usage
 
@@ -84,3 +84,46 @@ check the refinement finds it without being told. Note that a piecewise-linear m
 represent a sinusoid exactly, so such a fit has an interpolation-error floor;
 `test_interpolation_error_shrinks_with_more_control_points` pins down that this floor falls as
 the grid is refined, which is what distinguishes discretisation from a bug.
+
+
+## The background offset `c`
+
+`c` is modelled as a Chebyshev series in |s| (13 terms by default), optionally times a smooth
+scale `g(φ)`. Note the nesting of mdx2's equation 14, `I = a·d·[b·I₀ + c]`: the offset sits
+*outside* `b`, because the background does not care how much crystal is standing in the beam.
+
+Two traps, both of which cost real results before they were found:
+
+**mdx2's min-zero gauge assumes a measured background.** mdx2 subtracts a constant so the
+smallest value of `c` touches zero, justified by assuming "the experimental background has been
+correctly subtracted" and that some of the data needs no offset at all. Their `c` is only the
+leftover excess. Applied to data with *no* background measurement, that step removes the entire
+flat part of the background — which is most of it — and the fit will report almost no offset
+however much is really there. `gauge_min_zero` therefore defaults to **off** here.
+
+**Alternating minimisation cannot find the offset.** A radial background is distinguishable
+from the spherically averaged signal only because `I₀` is multiplied by `b` and the offset is
+not, so the entire lever is `var(b)/mean(b)²` — a *second order* quantity, ~0.4% for a scale
+that swings 21%. `I₀` and `c` are consequently correlated to the point that alternating between
+them crawls: on synthetic data with a planted background it reached 12% of the truth in 30
+cycles, 37% in 200 and 90% in 1000. mdx2 gets away with alternating only because its background
+is measured beforehand. The fix is to profile `I₀` out analytically — it has a closed form and
+is linear in the data, so χ² stays quadratic in the offset coefficients and one linear solve
+gives the exact answer. That reaches 101% of the truth in 30 cycles. See
+`background.fit_offset_profiled`.
+
+**Do not fit `g(φ)`.** It introduces an *exact* degeneracy: `I₀ → I₀ + α·f(s)` together with
+`c → c − α·b(φ)·f(s)` predicts identical intensities for every observation, for any α. Nothing
+in the data picks α, and the L2 penalty on `f` cannot help because that direction moves `g`.
+On the Si data, enabling it made held-out χ² *worse* (4.493 → 4.665), collapsed the background
+to 0.6% and sent `g` swinging over 170%. It is off in the recommended settings. This is also
+the physically right choice: the background does not move when the crystal wobbles.
+
+### Results on the Si test data
+
+At `lam_offset` between 1e-6 and 1e-2 the answer is stable at **c ≈ 14% of mean intensity**,
+only collapsing once the penalty dominates (λ ≥ 1). That λ-independence over four decades is
+the diagnostic that the data, not the prior, is determining the background. The shape decays
+from ~81% of mean intensity at low `s` to nearly zero by `s ≈ 0.9` Å⁻¹, as air and capillary
+scattering should. Held-out χ² improves 4.789 → 4.493, and `b` grows from 21.2% to 25.3%
+peak-to-peak once the offset is in the model.
