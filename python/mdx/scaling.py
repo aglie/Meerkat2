@@ -283,6 +283,195 @@ def refine_scale_and_absorption(
                             chi2=float(history[-1]["chi2"]), history=history)
 
 
+def fit_relative_levels(intensity, sigma, scale, dataset_index, group, n_groups, n_datasets):
+    """Solve for one overall level per dataset, exactly, with ``I_0`` profiled out.
+
+    Alternating between merging and fitting cannot find these. The information about how two
+    sweeps compare lives *only* in the voxels both of them measured; every voxel measured by a
+    single sweep defines its own ``I_0`` as whatever that sweep says, so its residual is zero
+    for any level at all. Those voxels contribute nothing but they dominate the normal
+    equations, and what they say is "stay where you are". On the Si data 54% and 82% of the two
+    sweeps' observations are of that kind, and twenty cycles moved the relative level from 1.15
+    to 0.93 when the answer was 0.50.
+
+    In logs the model is linear::
+
+        log I_i = log s_d + log(a_i b_i) + log I_0_h
+
+    so subtracting the weighted mean of each voxel's group profiles ``log I_0`` out exactly, and
+    what is left is a small linear least-squares problem in one unknown per dataset. Voxels seen
+    by one sweep drop out of it identically, which is precisely correct: they know nothing about
+    the relative level. One solve replaces any number of cycles.
+
+    Returns a multiplier per dataset, normalised to a geometric mean of one.
+    """
+    ok = (intensity > 0) & (scale > 0) & np.isfinite(intensity) & np.isfinite(scale)
+    if not ok.any():
+        return np.ones(n_datasets)
+
+    r = np.log(intensity[ok]) - np.log(scale[ok])
+    # var(log I) ~ (sigma/I)^2
+    w = (intensity[ok] / sigma[ok]) ** 2
+    g, d = group[ok], dataset_index[ok]
+
+    den = np.bincount(g, weights=w, minlength=n_groups)
+    gm = np.bincount(g, weights=w * r, minlength=n_groups) / np.maximum(den, 1e-30)
+    y = r - gm[g]
+
+    # design: the dataset indicator with each voxel's weighted mean projected out
+    A = np.zeros((len(y), n_datasets))
+    A[np.arange(len(y)), d] = 1.0
+    for j in range(n_datasets):
+        col_mean = np.bincount(g, weights=w * A[:, j], minlength=n_groups) \
+            / np.maximum(den, 1e-30)
+        A[:, j] -= col_mean[g]
+
+    AtA = A.T @ (A * w[:, None])
+    Atb = A.T @ (w * y)
+    # A constant may move freely between log s and log I_0, so the system is always rank
+    # deficient by one, and it collapses to nothing at all when no voxel is shared -- which is
+    # the honest answer that nothing can be said. lstsq gives the minimum-norm solution in both
+    # cases; solve would simply raise.
+    log_s, *_ = np.linalg.lstsq(AtA, Atb, rcond=None)
+    log_s -= log_s.mean()
+    return np.exp(log_s)
+
+
+@dataclass
+class JointResult:
+    merged: np.ndarray           # one intensity per symmetry-equivalent voxel, common scale
+    sigma: np.ndarray            # its error
+    models: list                 # per dataset: dict of control points, coefficients, grids
+    scale: np.ndarray            # a*b of every observation, concatenated
+    keep: np.ndarray
+    chi2: float
+    history: list = field(default_factory=list)
+
+
+def refine_joint(datasets, group, n_groups, n_control=37, alpha=1.0, n_cycles=20,
+                 a_shape=(10, 10, 12), alpha_xy=1.0, alpha_phi=1.0, fit_absorption=True,
+                 outlier_sigma=5.0, verbose=False):
+    """Refine several datasets against one shared merged intensity.
+
+    ``datasets`` is a list of dicts with keys ``intensity``, ``sigma``, ``frame``, ``x``, ``y``
+    and ``frame_range``, one per sweep. ``group`` labels every observation, concatenated in the
+    same order, with the symmetry-equivalent voxel it measures.
+
+    Each dataset keeps **its own** ``a`` and ``b``. That is not a convenience: absorption is
+    indexed by detector position but depends physically on the direction the beam leaves the
+    crystal, so two sweeps at different detector swings do not share an ``a``. What they do
+    share is ``I_0``, and that is what puts them on a common scale: each dataset's model must
+    reproduce the same merged intensity, so their relative scale is fixed by the data rather
+    than by a ratio measured afterwards.
+
+    The gauge is global -- ``mean(a*b) = 1`` over *all* observations at once, not per dataset --
+    which is exactly what leaves the relative scales free to be determined.
+    """
+    from .absorption import (fit_absorption as fit_a, laplacian_xy_operator, normalise_per_phi,
+                             second_derivative_phi_operator, trilinear_operator)
+
+    n_obs = sum(len(d["intensity"]) for d in datasets)
+    if len(group) != n_obs:
+        raise ValueError(f"group has {len(group)} entries for {n_obs} observations")
+
+    intensity = np.concatenate([d["intensity"] for d in datasets]).astype(np.float64)
+    sigma = np.concatenate([d["sigma"] for d in datasets]).astype(np.float64)
+    if np.any(sigma <= 0):
+        raise ValueError("all sigmas must be positive; filter out zero-count runs first")
+
+    dataset_index = np.concatenate([np.full(len(d["intensity"]), i, dtype=np.int64)
+                                    for i, d in enumerate(datasets)])
+
+    models, offset = [], 0
+    for d in datasets:
+        n = len(d["intensity"])
+        sl = slice(offset, offset + n)
+        offset += n
+        lo, hi = d["frame_range"]
+        control = np.linspace(lo, hi, n_control)
+        m = {
+            "slice": sl,
+            "control": control,
+            "M": interpolation_operator(d["frame"], control),
+            "B": second_derivative_operator(n_control),
+            "x": np.ones(n_control),
+            "a_coeffs": np.ones(int(np.prod(a_shape))),
+        }
+        if fit_absorption:
+            grids = (np.linspace(np.min(d["x"]), np.max(d["x"]), a_shape[0]),
+                     np.linspace(np.min(d["y"]), np.max(d["y"]), a_shape[1]),
+                     np.linspace(lo, hi, a_shape[2]))
+            m["a_grids"] = grids
+            m["Ma"] = trilinear_operator(np.stack([d["x"], d["y"], d["frame"]], axis=1), grids)
+            m["reg"] = [laplacian_xy_operator(a_shape), second_derivative_phi_operator(a_shape)]
+        models.append(m)
+
+    def combined_scale():
+        out = np.empty(n_obs)
+        for m in models:
+            b = m["M"] @ m["x"]
+            out[m["slice"]] = b * (m["Ma"] @ m["a_coeffs"]) if fit_absorption else b
+        return out
+
+    keep = np.ones(n_obs, dtype=bool)
+    history = []
+
+    for cycle in range(n_cycles):
+        scale = combined_scale()
+        merged, _ = merge(intensity[keep], sigma[keep], scale[keep], group[keep], n_groups)
+        z = (intensity / scale - merged[group]) / (sigma / scale)
+        finite = np.isfinite(merged[group])
+        keep = finite & (np.abs(z) <= outlier_sigma) if outlier_sigma else finite.copy()
+        i0 = merged[group]
+
+        for m in models:
+            sl = m["slice"]
+            k = keep[sl]
+            if not k.any():
+                continue
+            a_loc = (m["Ma"] @ m["a_coeffs"]) if fit_absorption else np.ones(sl.stop - sl.start)
+            m["x"] = _fit_scale(intensity[sl][k], sigma[sl][k], (a_loc * i0[sl])[k],
+                                m["M"][k], m["B"], alpha)
+            if fit_absorption:
+                b_loc = m["M"] @ m["x"]
+                m["a_coeffs"] = fit_a(intensity[sl][k], sigma[sl][k], (b_loc * i0[sl])[k],
+                                     m["Ma"][k], m["reg"], [alpha_xy, alpha_phi])
+                m["a_coeffs"] = normalise_per_phi(m["a_coeffs"], a_shape)
+
+        # The per-sweep levels, solved exactly rather than chased. Alternating cannot move them:
+        # see fit_relative_levels.
+        scale = combined_scale()
+        if len(models) > 1:
+            levels = fit_relative_levels(intensity[keep], sigma[keep], scale[keep],
+                                         dataset_index[keep], group[keep], n_groups,
+                                         len(models))
+            for m, s in zip(models, levels):
+                m["x"] = m["x"] * s
+
+        # One gauge for all datasets together. Fixing each separately would pin every dataset
+        # to its own mean and throw away exactly the relative scale we are trying to measure.
+        scale = combined_scale()
+        norm = np.mean(scale[keep])
+        for m in models:
+            m["x"] = m["x"] / norm
+        scale = combined_scale()
+
+        chi2 = np.mean(((intensity[keep] - scale[keep] * i0[keep]) / sigma[keep]) ** 2)
+        history.append({"cycle": cycle, "chi2": float(chi2), "n_used": int(keep.sum())})
+        if verbose:
+            levels = " ".join(f"<ab>_{i}={np.mean(scale[m['slice']][keep[m['slice']]]):.3f}"
+                              for i, m in enumerate(models))
+            print(f"  cycle {cycle}: chi2={chi2:8.4f}  used={keep.sum():>9d}  {levels}")
+
+    scale = combined_scale()
+    merged, weight = merge(intensity[keep], sigma[keep], scale[keep], group[keep], n_groups)
+    with np.errstate(divide="ignore"):
+        merged_sigma = np.where(weight > 0, 1.0 / np.sqrt(np.where(weight > 0, weight, 1)),
+                                np.nan)
+    return JointResult(merged=merged, sigma=merged_sigma, models=models, scale=scale,
+                       keep=keep, chi2=float(history[-1]["chi2"]), history=history)
+
+
 @dataclass
 class ScaleBackgroundResult:
     control: np.ndarray          # frame number of each b control point

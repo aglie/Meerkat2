@@ -73,18 +73,20 @@ def operators(laue_group):
     return ops
 
 
-def asu_group_index(index, ops, chunk=2_000_000):
-    """Label each observation with which symmetry-equivalent set of voxels it belongs to.
+def asu_canonical_key(index, ops, span, chunk=2_000_000):
+    """One integer per voxel, equal for exactly the voxels the group maps onto each other.
 
-    ``index`` holds integer grid coordinates measured from the origin, as (N, 3). Two rows get
-    the same label exactly when some operator of the group maps one voxel onto the other.
-    Returns ``(labels, n_groups)`` with labels in ``0 .. n_groups - 1``.
+    ``index`` holds integer grid coordinates measured from the origin, as (N, 3). The key is the
+    largest encoding among the voxel's images under the group. Which image that is does not
+    matter; that it is the same for every member of the orbit does.
 
-    The representative is whichever image of the voxel encodes to the largest key. Which image
-    that is does not matter; that it is the same for every member of the orbit does.
+    ``span`` sets the encoding and **must be the same** for every set of voxels whose keys are
+    to be compared -- observations and a grid being expanded onto, for instance. Passing a span
+    derived from each set separately would silently give the same voxel two different keys.
     """
     index = np.asarray(index, dtype=np.int64)
-    span = int(np.abs(index).max()) + 1
+    if len(index) and int(np.abs(index).max()) > span:
+        raise ValueError(f"index reaches {int(np.abs(index).max())}, beyond the given span {span}")
     stride = 2 * span + 1
 
     best = np.full(len(index), np.iinfo(np.int64).min, dtype=np.int64)
@@ -97,6 +99,18 @@ def asu_group_index(index, ops, chunk=2_000_000):
                 + (image[:, 2] + span)
             np.maximum(block_best, key, out=block_best)
         best[start:start + chunk] = block_best
+    return best
 
+
+def asu_group_index(index, ops, chunk=2_000_000, span=None):
+    """Label each observation with which symmetry-equivalent set of voxels it belongs to.
+
+    Returns ``(labels, n_groups)`` with labels in ``0 .. n_groups - 1``. Pass ``span`` when the
+    labels have to line up with another set of voxels; see :func:`asu_canonical_key`.
+    """
+    index = np.asarray(index, dtype=np.int64)
+    if span is None:
+        span = int(np.abs(index).max()) + 1 if len(index) else 1
+    best = asu_canonical_key(index, ops, span, chunk)
     _, labels = np.unique(best, return_inverse=True)
     return labels, int(labels.max()) + 1 if len(labels) else 0
