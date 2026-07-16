@@ -36,6 +36,11 @@ struct ExperimentalParameters {
     {}
 };
 
+enum class OutputMode {
+    rebinned_array,   ///< classic Meerkat: average everything into a dense 3D grid
+    voxel_table       ///< one row per voxel per Ewald-sphere crossing, corrections left to python
+};
+
 struct ReconstructionParameters {
     string mask_filename;
     string background_filename;
@@ -58,6 +63,14 @@ struct ReconstructionParameters {
     string output_filename;
     size_t size_of_cache;
 
+    OutputMode output_mode;
+    /// A voxel is only considered "still being measured" while it keeps getting hit. Nearest-voxel
+    /// binning makes the hits intermittent near tangency, so tolerate a gap of this many frames
+    /// before declaring the crossing over and opening a new run.
+    int run_gap_frames;
+    /// Drop runs built from more pixels than this (0 = keep all). Catches the rotation-axis voxels.
+    size_t max_pixels_per_run;
+
     ReconstructionParameters() :
             data_filename_template(""),
             xparm_filename(""),
@@ -74,7 +87,10 @@ struct ReconstructionParameters {
             reconstruct_in_orthonormal_basis{false},
             size_of_cache{100},
             microsteps{1,1,1},
-            frame_increment{1}
+            frame_increment{1},
+            output_mode{OutputMode::rebinned_array},
+            run_gap_frames{20},
+            max_pixels_per_run{0}
     {}
 
     ExperimentalParameters exp;

@@ -6,6 +6,7 @@
 #include "Corrections.h"
 #include "AbstractImageLoader.h"
 #include "ImageLoaderFactory.h"
+#include "VoxelTable.h"
 #include <chrono>
 
 //this might help with error messages when mmap memory allocation fails
@@ -325,6 +326,93 @@ void reconstruct_data(ReconstructionParameters& par) {
 //}
 
 
+// Reconstructs into a table of voxel runs rather than a rebinned array. Every stretch of
+// consecutive frames during which the Ewald sphere sweeps through a voxel becomes one row,
+// carrying the raw counts, the summed corrections, and where on the detector and when in the
+// scan the pixels came from. That is everything needed to fit the background and the
+// illuminated volume correction afterwards, following the mdx2 recipe.
+void reconstruct_data_to_table(ReconstructionParameters& par) {
+    ExperimentalParameters & exp = par.exp;
+
+    auto measured_frames = createImageLoader(par);
+    measured_frames->load_mask(par.mask_filename);
+
+    auto scales = load_scales(par.scales_filename);
+
+    const size_t Nx = measured_frames->nx();
+    const size_t Ny = measured_frames->ny();
+
+    vector<vec3> scattering_vectors(Nx*Ny);
+    vector<float> corrections(Nx*Ny);
+
+    for(size_t x=0; x<Nx; ++x)
+        for(size_t y=0; y<Ny; ++y) {
+            scattering_vectors[x*Ny+y] = project_to_evald_sphere(exp, x, y);
+            corrections[x*Ny+y] = calculate_correction_coefficient(exp, x, y);
+        }
+
+    for(int i=0; i<3; ++i)
+        par.inv_step_sizes[i] = 1/par.step_sizes[i];
+
+    cout << "Allocating voxel accumulator for "
+         << par.number_of_pixels[0]*par.number_of_pixels[1]*par.number_of_pixels[2] << " voxels ("
+         << par.number_of_pixels[0]*par.number_of_pixels[1]*par.number_of_pixels[2]*sizeof(OpenRun)/(1024*1024)
+         << " Mb)" << endl;
+
+    VoxelRunTable table(par);
+
+    auto t1 = chrono::system_clock::now();
+
+    while(measured_frames->load_next_frame()) {
+        auto t2 = chrono::system_clock::now();
+        cout << "loaded frame " << measured_frames->current_frame_no() << " in "
+             << chrono::duration_cast<chrono::milliseconds>(t2 - t1).count() << " milliseconds" << endl;
+        t1 = chrono::system_clock::now();
+
+        const int frame_no = measured_frames->current_frame_no();
+
+        // The frame scale corrects the incident flux, so it belongs with the other correction
+        // factors rather than multiplied onto the counts: scaling the counts would destroy the
+        // Poisson statistics that give us the error bars for free.
+        float current_scale = 1.0;
+        size_t frame_index = (frame_no - par.first_image) / par.frame_increment;
+        if (frame_index < scales.size())
+            current_scale = scales[frame_index];
+        const float inv_scale = 1/current_scale;
+
+        auto lab2hkl_mat = pixel_to_hkl_matrix(exp, frame_no);
+
+        for(size_t x=0; x<Nx; ++x)
+            for(size_t y=0; y<Ny; ++y) {
+                const size_t ind = x*Ny+y;
+                if(!measured_frames->should_reconstruct(ind))
+                    continue;
+
+                int indices[3];
+                to_index(par, lab2hkl_mat*scattering_vectors[ind], indices);
+
+                if(!indices_within_bounds(par, indices))
+                    continue;
+
+                const size_t v = (indices[0]*par.number_of_pixels[1] + indices[1])*par.number_of_pixels[2]
+                                 + indices[2];
+
+                table.add(v, frame_no,
+                          uint32_t(measured_frames->current_frame(ind)),
+                          corrections[ind] * inv_scale,
+                          float(x), float(y));
+            }
+    }
+
+    cout << "Writing out " << par.output_filename << endl;
+    table.finish(par);
+
+    cout << "Wrote " << table.rows_written() << " voxel runs" << endl;
+    if(table.rows_rejected() > 0)
+        cout << "Rejected " << table.rows_rejected() << " runs exceeding MAX_PIXELS_PER_RUN ("
+             << par.max_pixels_per_run << ")" << endl;
+}
+
 ///Quickly checks all required frames exist. If one does not thorows FileNotFound exception
 void check_all_frames_exist(const ReconstructionParameters& par) {
     //TODO: move this check to abstract loader, since it is hard to figure out from hdf5 whether it is all good
@@ -374,7 +462,10 @@ int main(int argc, char* argv[]) {
 
         cout << "Starting reconstruction" << endl << endl;
 
-        reconstruct_data(par);
+        if(par.output_mode == OutputMode::voxel_table)
+            reconstruct_data_to_table(par);
+        else
+            reconstruct_data(par);
 
     }catch(const FileNotFound& f_err) {
         cout << "Error: file \"" << f_err.filename << "\" does not exist." << endl;

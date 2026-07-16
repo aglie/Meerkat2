@@ -258,6 +258,20 @@ ReconstructionParameters load_refinement_parameters(string filename) {
             in >> par.microsteps[2];
         else if (keyword == "RECONSTRUCT_EVERY_NTH_FRAME")
             in >> par.frame_increment;
+        else if (keyword == "OUTPUT_MODE") {
+            string mode;
+            in >> mode;
+            if (mode == "ARRAY")
+                par.output_mode = OutputMode::rebinned_array;
+            else if (mode == "TABLE")
+                par.output_mode = OutputMode::voxel_table;
+            else
+                throw_parser_error(filename, in, "OUTPUT_MODE must be ARRAY or TABLE, got \"" + mode + "\"");
+        }
+        else if (keyword == "RUN_GAP_FRAMES")
+            in >> par.run_gap_frames;
+        else if (keyword == "MAX_PIXELS_PER_RUN")
+            in >> par.max_pixels_per_run;
         else {
             throw_parser_error(filename, in, "Unknown keyword \"" + keyword + "\"");
         }
@@ -301,6 +315,29 @@ ReconstructionParameters load_refinement_parameters(string filename) {
 
     if(par.frame_increment <= 0)
         throw_error(filename, "RECONSTRUCT_EVERY_NTH_FRAME should be positive");
+
+    if(par.output_mode == OutputMode::voxel_table) {
+        if(par.run_gap_frames < 0)
+            throw_error(filename, "RUN_GAP_FRAMES cannot be negative");
+
+        // Microstepping copies one pixel into several voxels, so the counts stop being
+        // independent Poisson samples and sqrt(sum_counts) would understate the error by
+        // sqrt(MICROSTEP_FRAMES). Refuse rather than write misleading error bars.
+        if(par.microsteps[2] > 1)
+            throw_error(filename, "MICROSTEP_FRAMES is not supported with OUTPUT_MODE TABLE, because "
+                                  "microstepping breaks the Poisson statistics the table relies on");
+
+        // Subtracting a background per pixel would also destroy the Poisson property. The table
+        // is meant to be background-corrected afterwards, from the fitted model.
+        if(par.background_filename != "")
+            throw_error(filename, "BACKGROUND is not supported with OUTPUT_MODE TABLE. The table stores "
+                                  "raw counts so that the background can be fitted and subtracted later");
+
+        for(int i=0; i<3; ++i)
+            if(par.number_of_pixels[i] > 32767)
+                throw_error(filename, "OUTPUT_MODE TABLE stores voxel indices as 16 bit integers, so "
+                                      "NUMBER_OF_PIXELS must not exceed 32767");
+    }
 
     if(par.last_image==numeric_limits<size_t>::max()) {
         int i;

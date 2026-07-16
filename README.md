@@ -72,6 +72,51 @@ MASK masks/mask.h5
 | `RECONSTRUCT_EVERY_NTH_FRAME` | n | Reconstruct every n-th frame and skip the rest. Speeds up calculation at a price of ignoring experimental data, useful for seeing reconstructions live during an experiment. Default: 1. |
 | `DETECTOR` | name | Detector type (e.g. `Pilatus_Si`). Used for absorption correction. Default: no correction.                                                                                               |
 | `DETECTOR_THICKNESS` | mm | Detector sensor thickness in mm. Used together with `DETECTOR` for absorption correction.                                                                                                |
+| `OUTPUT_MODE` | ARRAY \| TABLE | `ARRAY` (default) writes the classic rebinned 3D array in Yell format. `TABLE` writes a table of voxel runs instead, see below.                                                          |
+| `RUN_GAP_FRAMES` | n | `TABLE` mode only. Number of frames a voxel may go unmeasured before the crossing is considered finished and the next hit starts a new run. Default: 20.                                 |
+| `MAX_PIXELS_PER_RUN` | n | `TABLE` mode only. Discard runs built from more than n pixels. Removes voxels sitting on the rotation axis, which stare at the same part of reciprocal space for the whole sweep. Default: 0 (keep everything). |
+
+## Output format (voxel table)
+
+With `OUTPUT_MODE TABLE`, Meerkat2 does not average the data down to one number per voxel.
+Instead it emits one row per *run*: a stretch of consecutive frames during which the Ewald
+sphere sweeps through a given voxel. A voxel is normally crossed twice per 360° rotation, once
+on each side of the Ewald sphere, and those two crossings see the crystal under quite different
+absorption and illumination conditions. Keeping them apart is what makes it possible to fit the
+background and the illuminated volume correction afterwards, following the recipe of
+[mdx2](https://doi.org/10.1107/S2059798324002705) (Meisburger & Ando, *Acta Cryst.* D80, 299–313, 2024).
+
+The output HDF5 file contains one 1D dataset per column, all of the same length:
+
+| Dataset | Type | Description |
+|---|---|---|
+| `voxel_h`, `voxel_k`, `voxel_l` | int16 | Voxel indices in the output grid. |
+| `sum_counts` | float32 | `S1`, sum of raw detector counts over the pixels of the run. |
+| `sum_corrections` | float32 | `S2`, sum of correction factors over the same pixels, with the `SCALES` frame scale folded in. |
+| `n_pixels` | uint32 | Number of pixels contributing to the run. |
+| `mean_x`, `mean_y` | float32 | Count-weighted mean detector coordinate of the run. |
+| `mean_frame` | float32 | Count-weighted mean frame number of the run. |
+
+plus the grid metadata (`lower_limits`, `step_sizes`, `unit_cell`, `number_of_pixels_*`) and the
+settings used (`run_gap_frames`, `max_pixels_per_run`, `first_frame`, `last_frame`).
+
+The intensity of a run and its error are
+
+    I = sum_counts / sum_corrections
+    sigma_I = sqrt(sum_counts) / sum_corrections
+
+This is the Poisson maximum-likelihood estimator, and it weights each pixel by its reliability:
+pixels with a large correction factor carry more information and count for more. Because
+`sum_counts` is a sum of *raw* counts, its Poisson variance is `sum_counts` itself, which is
+where the error bar comes from. This is why the frame scale is folded into `sum_corrections`
+rather than multiplied onto the counts, and why `BACKGROUND` and `MICROSTEP_FRAMES` are refused
+in this mode: both would break the Poisson statistics. Symmetry, merging, and the fitting of the
+background and the illuminated volume correction all happen downstream in python.
+
+Rows are not sorted; group them by `(voxel_h, voxel_k, voxel_l)` to find the repeat observations
+of a voxel.
+
+## Output format (Yell)
 
 ## Output format (Yell)
 
@@ -108,6 +153,14 @@ On macOS, you can select the target architecture:
 ```bash
 cmake -B build -DCMAKE_BUILD_TYPE=Release -DTARGET_ARCH=arm64   # Apple Silicon
 cmake -B build -DCMAKE_BUILD_TYPE=Release -DTARGET_ARCH=x86_64  # Intel
+```
+
+HDF5 and bitshuffle are built from source and linked statically, so the binary does not depend on
+whatever HDF5 happens to be installed on the machine. To link against a system HDF5 instead (it
+must provide the C++ API):
+
+```bash
+cmake -B build -DCMAKE_BUILD_TYPE=Release -DCMAKE_TOTAL_STATIC=OFF
 ```
 
 Requires CMake 3.24+ and a C++17 compiler.

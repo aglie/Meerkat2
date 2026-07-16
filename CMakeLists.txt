@@ -1,6 +1,11 @@
 cmake_minimum_required(VERSION 3.24)
 project(Meerkat2)
 
+# Build HDF5 (and bitshuffle) from source and link them statically rather than picking up
+# whatever happens to be installed on the machine. Keeps the binary self-contained and the
+# builds reproducible. Set to OFF to link against a system HDF5 instead.
+option(CMAKE_TOTAL_STATIC "Download and statically link HDF5 instead of using a system install" ON)
+
 if(CMAKE_HOST_SYSTEM_NAME STREQUAL "Darwin")
     set(TARGET_ARCH "arm64" CACHE STRING "Target architecture for macOS (e.g., arm64, x86_64).")
     set(CMAKE_OSX_ARCHITECTURES "${TARGET_ARCH}" CACHE STRING "OSX Architectures" FORCE)
@@ -45,6 +50,7 @@ set(SOURCE_FILES
         Geometry.cpp
         Geometry.h
         OutputData.cpp
+        VoxelTable.cpp
         OutputData.h
         ReconstructionParameters.h
         ReconstructionParameters.cpp
