@@ -19,7 +19,12 @@ public:
     }
     out_float_number& rebinned_data_at(int hi, int ki, int li) {return rebinned_data[hkli2i(hi,ki,li)];}
     size_t& no_pixels_rebinned_at(int hi, int ki, int li) {return no_pixels_rebinned[hkli2i(hi,ki,li)];}
+    /// WARNING: Ruins the dataset by averaging in place. Only use before quitting the program.
     void save_data(string filename, ReconstructionParameters par);
+    /// Writes the data exactly as it stands, without averaging it first.
+    void save_data_as_is(string filename, const ReconstructionParameters& par);
+    /// Direct access to the map, for filling it from something other than a reconstruction.
+    out_float_number* raw_data() {return rebinned_data.data();}
 
     size_t no_elements() {return size[0]*size[1]*size[2];}
 private:

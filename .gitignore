@@ -1,0 +1,12 @@
+# Build directories. These hold the downloaded and compiled HDF5, Eigen, CBFlib and
+# bitshuffle, so they run to tens of thousands of files.
+build/
+cmake-build-*/
+compile-man/
+
+# Python
+__pycache__/
+*.pyc
+.pytest_cache/
+
+.DS_Store

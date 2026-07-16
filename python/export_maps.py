@@ -14,22 +14,82 @@ reconstruction would.
 """
 
 import argparse
+import os
+import shutil
+import subprocess
+import tempfile
 
 import h5py
 import numpy as np
 
 from mdx import background, filters, scaling, symmetry, table
 
+WRITER = "meerkat2-write-yell"
 
-def write_yell(filename, data, t):
-    """Write a dense 3D map in the Yell format that OutputData::save_data produces."""
+
+def find_writer():
+    """Locate the C++ Yell writer: $MEERKAT2_WRITE_YELL, the PATH, or a sibling build dir."""
+    env = os.environ.get("MEERKAT2_WRITE_YELL")
+    if env and os.path.exists(env):
+        return env
+    found = shutil.which(WRITER)
+    if found:
+        return found
+    root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    for d in ("cmake-build-release", "cmake-build-static", "cmake-build-branch", "build"):
+        candidate = os.path.join(root, d, WRITER)
+        if os.path.exists(candidate):
+            return candidate
+    return None
+
+
+def write_yell(filename, data, t, writer=None):
+    """Write a dense 3D map in the Yell format, using meerkat2's own writer.
+
+    The format is defined once, in OutputData::save_data_as_is. Describing it a second time
+    here would drift from that: an earlier version of this function did exactly that and
+    differed in nothing but whether the format string was tagged ASCII or UTF-8, which is the
+    sort of thing a strict viewer refuses to open. So the array goes out as raw bytes and the
+    C++ tool writes the file.
+
+    Falls back to h5py only if the tool cannot be found, in which case it reproduces the C++
+    types exactly -- including the ASCII format string. The two are checked against each other
+    in tests/test_yell_format.py.
+    """
+    data = np.ascontiguousarray(data, dtype=np.float32)
+    writer = writer or find_writer()
+
+    if writer is None:
+        print(f"  warning: {WRITER} not found, falling back to writing the format from python")
+        _write_yell_h5py(filename, data, t)
+        return
+
+    with tempfile.NamedTemporaryFile(suffix=".raw", delete=False) as raw:
+        raw_name = raw.name
+        np.array(data.shape, dtype=np.int64).tofile(raw)
+        t.lower_limits.astype(np.float64).tofile(raw)
+        t.step_sizes.astype(np.float64).tofile(raw)
+        t.unit_cell.astype(np.float64).tofile(raw)
+        data.tofile(raw)
+    try:
+        subprocess.run([writer, raw_name, filename], check=True,
+                       stdout=subprocess.DEVNULL)
+    finally:
+        os.unlink(raw_name)
+
+
+def _write_yell_h5py(filename, data, t):
+    """Fallback. Must stay byte-for-byte equivalent to OutputData::save_data_as_is."""
     with h5py.File(filename, "w") as f:
         f.create_dataset("data", data=data.astype(np.float32))
-        f.create_dataset("format", data="Yell 1.0", dtype=h5py.string_dtype())
-        f.create_dataset("is_direct", data=np.int32(0))
         f.create_dataset("lower_limits", data=t.lower_limits.astype(np.float32))
+        f.create_dataset("is_direct", data=np.int32(0))
         f.create_dataset("step_sizes", data=t.step_sizes.astype(np.float32))
         f.create_dataset("unit_cell", data=t.unit_cell.astype(np.float32))
+        # C++ writes StrType(C_S1, H5T_VARIABLE), which is ASCII. h5py's default string type
+        # is UTF-8, and the difference is visible to anything that checks the character set.
+        f.create_dataset("format", data=b"Yell 1.0",
+                         dtype=h5py.string_dtype(encoding="ascii"))
 
 
 def build_arg_parser():

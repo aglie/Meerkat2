@@ -33,7 +33,12 @@ python export_maps.py table_run_0.h5 --signal signal.h5 --background background.
 ```
 
 The model is `I = b(φ)·I₀ + c(s)`, so the signal map holds `I₀ = (I − c)/b` and the background
-map holds `c`. The fit only ever sees the well behaved subset, but `b` and `c` are then applied
+map holds `c`. The files are written by meerkat2's **own** writer (`meerkat2-write-yell`, built
+alongside `Meerkat2`), not by a second implementation of the format in python — the two are
+distinguishable by nothing more than whether the format string is tagged ASCII or UTF-8, and
+some viewers refuse the file over exactly that. `export_maps.py` finds the tool on `$PATH`, via
+`$MEERKAT2_WRITE_YELL`, or in a sibling build directory; if it is missing, a python fallback
+reproduces the C++ types exactly and `tests/test_yell_format.py` holds the two to that. The fit only ever sees the well behaved subset, but `b` and `c` are then applied
 to every run, so the maps cover the same voxels the classic reconstruction does. Both maps are
 masked to the measured voxels — 3.6% of a 601³ grid on the Si data — so they can be compared or
 added without claiming a background where nothing was measured.

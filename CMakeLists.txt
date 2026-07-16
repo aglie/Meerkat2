@@ -81,6 +81,16 @@ set_target_properties(Meerkat2 PROPERTIES
         CXX_STANDARD_REQUIRED ON
         CXX_EXTENSIONS OFF
 )
+
+# Lets the python tools emit Yell files through this project's own writer, instead of
+# reimplementing the format and drifting from it.
+add_executable(meerkat2-write-yell write_yell.cpp)
+set_target_properties(meerkat2-write-yell PROPERTIES
+        CXX_STANDARD 17
+        CXX_STANDARD_REQUIRED ON
+        CXX_EXTENSIONS OFF
+)
+target_link_libraries(meerkat2-write-yell meerkat2-lib)
 add_dependencies(meerkat2-lib eigen)
 target_link_libraries(Meerkat2 meerkat2-lib) #libcbf.a ${HDF5_LIBRARIES}
 
