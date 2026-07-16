@@ -1,0 +1,185 @@
+"""The illuminated-volume scale factor, ``b``.
+
+This is the first and simplest piece of the mdx2 scaling model (Meisburger & Ando, Acta Cryst.
+D80, 299-313, 2024). When an irregularly shaped crystal is only partly bathed in the beam, the
+diffracting volume changes as it turns, and the whole pattern breathes with it. mdx2 models
+that as a scale factor depending on the rotation angle alone:
+
+    I_predicted(i) = b(phi_i) * I_0(h_i)
+
+where ``b`` is a piecewise-linear function of the rotation angle -- not spherical harmonics,
+not a per-frame scalar -- pinned to control points on a regular grid and kept smooth by
+penalising its second derivative. The full model (Table 1 of the paper) adds absorption
+a(x,y,phi), an excess-background offset c(s,phi) and a detector flat field d(x,y); those are
+not implemented yet.
+
+Both ``b`` and the merged intensity ``I_0`` are unknown, which makes this nonlinear. It is
+solved the way the paper does it: alternate between merging equivalent observations to get
+``I_0`` with ``b`` held fixed (equation 6) and a regularised linear least-squares fit of ``b``
+with ``I_0`` held fixed (equation 10). Repeated cycles converge on the joint minimum of chi^2.
+
+Here the rotation angle is represented by the frame number, which is the coordinate the table
+carries and is affine in phi.
+"""
+
+from dataclasses import dataclass, field
+
+import numpy as np
+from scipy import sparse
+from scipy.sparse.linalg import spsolve
+
+
+def interpolation_operator(coord, control):
+    """Sparse (N, P) matrix ``M`` with ``b = M @ x`` by linear interpolation of control points.
+
+    Each row has at most two non-zeros, the weights of the two control points bracketing that
+    observation. Coordinates outside the control range are clamped to the end points.
+    """
+    control = np.asarray(control, dtype=np.float64)
+    if control.ndim != 1 or len(control) < 2:
+        raise ValueError("need at least two control points")
+    if np.any(np.diff(control) <= 0):
+        raise ValueError("control points must be strictly increasing")
+
+    coord = np.clip(np.asarray(coord, dtype=np.float64), control[0], control[-1])
+    right = np.clip(np.searchsorted(control, coord, side="right"), 1, len(control) - 1)
+    left = right - 1
+
+    width = control[right] - control[left]
+    t = (coord - control[left]) / width
+
+    n = len(coord)
+    rows = np.repeat(np.arange(n), 2)
+    cols = np.empty(2 * n, dtype=np.int64)
+    cols[0::2], cols[1::2] = left, right
+    vals = np.empty(2 * n, dtype=np.float64)
+    vals[0::2], vals[1::2] = 1.0 - t, t
+    return sparse.csr_matrix((vals, (rows, cols)), shape=(n, len(control)))
+
+
+def second_derivative_operator(n_control):
+    """Sparse (P-2, P) discrete second derivative, the regularizer that keeps ``b`` smooth."""
+    if n_control < 3:
+        return sparse.csr_matrix((0, n_control))
+    return sparse.diags(
+        [1.0, -2.0, 1.0], [0, 1, 2], shape=(n_control - 2, n_control), format="csr"
+    )
+
+
+def merge(intensity, sigma, scale, group, n_groups):
+    """Inverse-variance weighted merge of equivalent observations (equations 6 and 7).
+
+    Observations are divided by their scale before merging, so the merged value is on the
+    common scale that the model is trying to establish.
+    """
+    scaled = intensity / scale
+    weight = (scale / sigma) ** 2
+    den = np.bincount(group, weights=weight, minlength=n_groups)
+    num = np.bincount(group, weights=weight * scaled, minlength=n_groups)
+    with np.errstate(invalid="ignore", divide="ignore"):
+        merged = np.where(den > 0, num / den, np.nan)
+    return merged, den
+
+
+def _fit_scale(intensity, sigma, i0, M, B, alpha):
+    """One regularised least-squares step for ``b`` with the merged intensity held fixed.
+
+    With only ``b`` in the model, equation 14 reduces to ``I = b * I_0``, so per Table 2 the
+    design matrix is ``A = diag(I_0/sigma) M`` and the target is ``b_vec = I/sigma``.
+    """
+    A = sparse.diags(i0 / sigma) @ M
+    b_vec = intensity / sigma
+
+    AtA = (A.T @ A).tocsc()
+    Atb = A.T @ b_vec
+
+    if B.shape[0] > 0 and alpha > 0:
+        BtB = (B.T @ B).tocsc()
+        # Normalise the regularization the way REGALS does, so that a given alpha means the
+        # same thing regardless of grid spacing, data-set size or noise level.
+        trace_ratio = AtA.diagonal().sum() / BtB.diagonal().sum()
+        AtA = AtA + alpha * trace_ratio * BtB
+
+    return spsolve(AtA.tocsc(), Atb)
+
+
+@dataclass
+class ScaleResult:
+    control: np.ndarray          # frame number of each control point
+    x: np.ndarray                # fitted scale at each control point
+    scale: np.ndarray            # scale of each surviving observation
+    merged: np.ndarray           # merged intensity per symmetry-equivalent group
+    keep: np.ndarray             # which observations survived outlier rejection
+    chi2: float                  # reduced chi^2 of the final cycle
+    history: list = field(default_factory=list)
+
+    def __call__(self, frame):
+        """The fitted scale at arbitrary frame numbers."""
+        return interpolation_operator(np.atleast_1d(frame), self.control) @ self.x
+
+
+def refine_scale(intensity, sigma, frame, group, n_groups,
+                 n_control=37, alpha=1.0, n_cycles=10,
+                 outlier_sigma=5.0, frame_range=None, verbose=False):
+    """Refine the illuminated-volume scale ``b(frame)``.
+
+    Alternates merging and fitting until it settles, rejecting outliers against the merged
+    intensity as it goes. Returns a :class:`ScaleResult`.
+
+    ``alpha`` is the regularization strength: much less than 1 chases chi^2, much more than 1
+    chases smoothness. ``outlier_sigma`` clips observations that disagree with the merged value
+    of their own voxel; set it to None to keep everything.
+    """
+    intensity = np.asarray(intensity, dtype=np.float64)
+    sigma = np.asarray(sigma, dtype=np.float64)
+    frame = np.asarray(frame, dtype=np.float64)
+
+    if np.any(sigma <= 0):
+        raise ValueError("all sigmas must be positive; filter out zero-count runs first")
+
+    lo, hi = frame_range if frame_range is not None else (frame.min(), frame.max())
+    control = np.linspace(lo, hi, n_control)
+    M = interpolation_operator(frame, control)
+    B = second_derivative_operator(n_control)
+
+    keep = np.ones(len(intensity), dtype=bool)
+    x = np.ones(n_control)
+    history = []
+
+    for cycle in range(n_cycles):
+        scale = M @ x
+
+        merged, _ = merge(intensity[keep], sigma[keep], scale[keep], group[keep], n_groups)
+
+        # Outlier rejection: an observation that disagrees with the merged value of its own
+        # voxel by many sigma is not evidence about the scale, it is evidence of something the
+        # model does not describe. Rejection is re-decided from scratch each cycle, against the
+        # current best merge, so a good observation excluded by an early bad scale can return.
+        resid = intensity / scale - merged[group]
+        z = resid / (sigma / scale)
+        finite = np.isfinite(merged[group])
+        if outlier_sigma is not None:
+            keep = finite & (np.abs(z) <= outlier_sigma)
+        else:
+            keep = finite.copy()
+
+        good = merged[group][keep]
+        x = _fit_scale(intensity[keep], sigma[keep], good, M[keep], B, alpha)
+
+        # b and I_0 are degenerate against a common factor: scaling b by c and I_0 by 1/c
+        # predicts identical intensities. Pin the gauge so the mean scale is one, otherwise the
+        # pair can drift together from cycle to cycle without ever changing chi^2.
+        x = x / np.mean(M[keep] @ x)
+
+        scale = M @ x
+        chi2 = np.mean(((intensity[keep] - scale[keep] * good) / sigma[keep]) ** 2)
+        history.append({"cycle": cycle, "chi2": float(chi2),
+                        "n_used": int(keep.sum()), "n_rejected": int((~keep).sum())})
+        if verbose:
+            print(f"  cycle {cycle}: chi2={chi2:9.4f}  used={keep.sum():>9d}  "
+                  f"rejected={(~keep).sum():>8d}  b in [{scale[keep].min():.3f}, "
+                  f"{scale[keep].max():.3f}]")
+
+    merged, _ = merge(intensity[keep], sigma[keep], scale[keep], group[keep], n_groups)
+    return ScaleResult(control=control, x=x, scale=scale, merged=merged, keep=keep,
+                       chi2=float(history[-1]["chi2"]), history=history)
