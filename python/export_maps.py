@@ -114,6 +114,9 @@ def build_arg_parser():
     p.add_argument("--absorption", action="store_true",
                    help="fit a(x,y,phi) instead of the background, i.e. I = a*b*I_0. The two "
                         "are not yet fitted together; see the README")
+    p.add_argument("--scale-only", action="store_true",
+                   help="fit nothing but the illuminated volume, i.e. I = b(phi)*I_0. No "
+                        "absorption, no background")
     p.add_argument("--a-shape", type=int, nargs=3, default=(10, 10, 12),
                    metavar=("NX", "NY", "NPHI"), help="control grid of a (default: 10 10 12)")
     return p
@@ -142,7 +145,15 @@ def main(argv=None):
     n_groups = int(group.max()) + 1
     print(f"  fitting on {len(fit):,} runs, {n_groups:,} voxels under {args.laue}")
 
-    if args.absorption:
+    if args.scale_only:
+        res = scaling.refine_scale(
+            fit.intensity, fit.sigma, fit.mean_frame, group, n_groups,
+            n_control=args.n_control, alpha=args.alpha, n_cycles=min(args.cycles, 15),
+            frame_range=(full.first_frame, full.last_frame), verbose=True)
+        print(f"  b {res.x.min():.4f}..{res.x.max():.4f}, chi2 {res.chi2:.4f}")
+        b = scaling.interpolation_operator(full.mean_frame, res.control) @ res.x
+        c = np.zeros(len(full))
+    elif args.absorption:
         res = scaling.refine_scale_and_absorption(
             fit.intensity, fit.sigma, fit.mean_frame, fit.mean_x, fit.mean_y,
             group, n_groups, n_control=args.n_control, alpha=args.alpha,
@@ -207,10 +218,10 @@ def main(argv=None):
     print(f"\n  signal     : min {np.nanmin(signal_map):.4g}  median "
           f"{np.median(signal_map[finite]):.4g}  max {np.nanmax(signal_map):.4g}")
 
-    if args.absorption:
-        # a lives on the detector, not in reciprocal space, so there is no background map to
-        # write here and no sensible way to draw a(x,y,phi) on an hkl grid.
-        print("  (--absorption fits no background, so no background map is written)")
+    if args.absorption or args.scale_only:
+        # Neither mode fits a background, and a lives on the detector rather than in
+        # reciprocal space, so there is nothing to draw on an hkl grid.
+        print("  (no background was fitted, so no background map is written)")
         return
 
     # The background is an analytic function of |s|, so it is defined everywhere; mask it to

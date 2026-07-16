@@ -270,3 +270,24 @@ To merge, feed the two `signal_abs_run_0.h5` maps to the existing merge step wit
 `1 1.989` rather than pre-doubling. Note the merge should be inverse-variance weighted to be
 correct, and the Yell format carries no errors, so a proper merge wants to go back to the
 tables. Merging maps is an approximation, if a good one at this level of agreement.
+
+
+## Does absorption actually help? Ask the other dataset
+
+The two runs never see each other's data, so their overlap is an honest test of whether a
+correction improves anything -- mdx2's CC_Rep, but between two measurements of the *same*
+crystal rather than two crystals. Compared on the 3.0 M voxels both measured:
+
+| correction | recovered scale | CC | CC (log) | per-voxel spread |
+|---|---|---|---|---|
+| scale only, `I = b(φ)·I₀` | 1.998 | +0.9798 | +0.9744 | 5.9% |
+| scale + absorption, `I = a·b·I₀` | 1.989 | +0.9884 | +0.9834 | **4.0%** |
+
+Absorption cuts the disagreement between two independent measurements by a third. That is a far
+better argument than a falling chi2, which only says the model fits the data it was given.
+
+Both fits recover the exposure ratio of 2 that the existing workflow applies by hand -- the
+scale-only fit to within 0.1%, the absorption fit to 0.5% -- from the data alone.
+
+`export_maps.py --scale-only` writes the `I = b(φ)·I₀` version, with neither absorption nor
+background.
