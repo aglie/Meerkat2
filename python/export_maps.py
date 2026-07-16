@@ -22,7 +22,7 @@ import tempfile
 import h5py
 import numpy as np
 
-from mdx import background, filters, scaling, symmetry, table
+from mdx import absorption, background, filters, scaling, symmetry, table
 
 WRITER = "meerkat2-write-yell"
 
@@ -111,6 +111,11 @@ def build_arg_parser():
     p.add_argument("--exclude-from-maps", action="store_true",
                    help="also drop the rotation-axis runs from the output maps, not just from "
                         "the fit; off by default so the maps match the classic reconstruction")
+    p.add_argument("--absorption", action="store_true",
+                   help="fit a(x,y,phi) instead of the background, i.e. I = a*b*I_0. The two "
+                        "are not yet fitted together; see the README")
+    p.add_argument("--a-shape", type=int, nargs=3, default=(10, 10, 12),
+                   metavar=("NX", "NY", "NPHI"), help="control grid of a (default: 10 10 12)")
     return p
 
 
@@ -137,18 +142,35 @@ def main(argv=None):
     n_groups = int(group.max()) + 1
     print(f"  fitting on {len(fit):,} runs, {n_groups:,} voxels under {args.laue}")
 
-    res = scaling.refine_scale_and_background(
-        fit.intensity, fit.sigma, fit.mean_frame,
-        background.reciprocal_magnitude(fit.hkl(), fit.unit_cell),
-        group, n_groups, n_control=args.n_control, alpha=args.alpha, n_cheb=args.n_cheb,
-        lam_offset=args.lam_offset, fit_g=False, gauge_min_zero=False,
-        n_cycles=args.cycles, frame_range=(full.first_frame, full.last_frame), verbose=True)
-    print(f"  b {res.x.min():.4f}..{res.x.max():.4f}, "
-          f"mean c {res.offset.mean():.4g}, chi2 {res.chi2:.4f}")
+    if args.absorption:
+        res = scaling.refine_scale_and_absorption(
+            fit.intensity, fit.sigma, fit.mean_frame, fit.mean_x, fit.mean_y,
+            group, n_groups, n_control=args.n_control, alpha=args.alpha,
+            a_shape=tuple(args.a_shape), n_cycles=args.cycles,
+            detector_shape=((full.mean_x.min(), full.mean_x.max()),
+                            (full.mean_y.min(), full.mean_y.max())),
+            frame_range=(full.first_frame, full.last_frame), verbose=True)
+        print(f"  b {res.x.min():.4f}..{res.x.max():.4f}, "
+              f"a {res.absorption.min():.4f}..{res.absorption.max():.4f}, "
+              f"chi2 {res.chi2:.4f}")
+        b = (scaling.interpolation_operator(full.mean_frame, res.control) @ res.x)
+        b = b * (absorption.trilinear_operator(
+            np.stack([full.mean_x, full.mean_y, full.mean_frame], axis=1), res.a_grids)
+            @ res.a_coeffs)
+        c = np.zeros(len(full))
+    else:
+        res = scaling.refine_scale_and_background(
+            fit.intensity, fit.sigma, fit.mean_frame,
+            background.reciprocal_magnitude(fit.hkl(), fit.unit_cell),
+            group, n_groups, n_control=args.n_control, alpha=args.alpha, n_cheb=args.n_cheb,
+            lam_offset=args.lam_offset, fit_g=False, gauge_min_zero=False,
+            n_cycles=args.cycles, frame_range=(full.first_frame, full.last_frame), verbose=True)
+        print(f"  b {res.x.min():.4f}..{res.x.max():.4f}, "
+              f"mean c {res.offset.mean():.4g}, chi2 {res.chi2:.4f}")
 
-    # --- apply the fitted model to every run -------------------------------------------
-    b = scaling.interpolation_operator(full.mean_frame, res.control) @ res.x
-    c = background.chebyshev_design(s_full, args.n_cheb, res.s_range) @ res.coeffs
+        # --- apply the fitted model to every run ---------------------------------------
+        b = scaling.interpolation_operator(full.mean_frame, res.control) @ res.x
+        c = background.chebyshev_design(s_full, args.n_cheb, res.s_range) @ res.coeffs
 
     # A run that recorded no counts has sigma = 0 and so would claim infinite weight, taking
     # over its voxel entirely. It carries no information either way, so drop it.
@@ -178,6 +200,19 @@ def main(argv=None):
     signal_map = np.full(size, np.nan)
     signal_map[measured] = num[measured] / den[measured]
 
+    shape = tuple(int(v) for v in n)
+    write_yell(args.signal, signal_map.reshape(shape), full)
+    print(f"wrote {args.signal}")
+    finite = np.isfinite(signal_map)
+    print(f"\n  signal     : min {np.nanmin(signal_map):.4g}  median "
+          f"{np.median(signal_map[finite]):.4g}  max {np.nanmax(signal_map):.4g}")
+
+    if args.absorption:
+        # a lives on the detector, not in reciprocal space, so there is no background map to
+        # write here and no sensible way to draw a(x,y,phi) on an hkl grid.
+        print("  (--absorption fits no background, so no background map is written)")
+        return
+
     # The background is an analytic function of |s|, so it is defined everywhere; mask it to
     # the measured voxels anyway, so the two maps cover the same region and can be compared or
     # added without claiming a background where nothing was measured.
@@ -191,15 +226,8 @@ def main(argv=None):
         background.reciprocal_magnitude(hkl_grid[measured], full.unit_cell),
         args.n_cheb, res.s_range) @ res.coeffs
 
-    shape = tuple(int(v) for v in n)
-    write_yell(args.signal, signal_map.reshape(shape), full)
-    print(f"wrote {args.signal}")
     write_yell(args.background, bkg_map.reshape(shape), full)
     print(f"wrote {args.background}")
-
-    finite = np.isfinite(signal_map)
-    print(f"\n  signal     : min {np.nanmin(signal_map):.4g}  median "
-          f"{np.median(signal_map[finite]):.4g}  max {np.nanmax(signal_map):.4g}")
     print(f"  background : min {np.nanmin(bkg_map):.4g}  median "
           f"{np.median(bkg_map[np.isfinite(bkg_map)]):.4g}  max {np.nanmax(bkg_map):.4g}")
 

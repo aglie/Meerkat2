@@ -14,8 +14,9 @@ piecewise-linear function on a grid of control points, kept smooth by Tikhonov r
 Because both the model and the merged intensity `I₀` are unknown, the fit alternates: merge the
 equivalent observations with the model held fixed, then fit the model with `I₀` held fixed.
 
-**Implemented so far: `b`, the illuminated volume, and `c`, the background offset.** Still to
-come: absorption `a`, the detector flat field `d`, and merging to a final map.
+**Implemented so far: `b` the illuminated volume, `c` the background offset, and `a` the
+absorption.** Still to come: the detector flat field `d`, fitting `a` and `c` together, and
+merging to a final map.
 
 ## Usage
 
@@ -147,3 +148,47 @@ the diagnostic that the data, not the prior, is determining the background. The 
 from ~81% of mean intensity at low `s` to nearly zero by `s ≈ 0.9` Å⁻¹, as air and capillary
 scattering should. Held-out χ² improves 4.789 → 4.493, and `b` grows from 21.2% to 25.3%
 peak-to-peak once the offset is in the model.
+
+
+## Absorption, `a(x, y, φ)`
+
+Trilinear interpolation on a 3D grid of control points, regularized by a 2D Laplacian across
+the detector and a second derivative along φ — mdx2's Table 1, and explicitly *not* spherical
+harmonics. `refine_scale_and_absorption` fits `I = a(x,y,φ)·b(φ)·I₀`, with no background, so
+that what absorption does can be seen on its own.
+
+`a` and `b` share the φ axis, so `a → a·h(φ)` with `b → b/h(φ)` changes nothing. The gauge pins
+`a` to average to one across the detector at each φ, leaving `a` the shape and `b` the level.
+Only the product matters to the reconstruction.
+
+### Results on the Si test data
+
+**Absorption is the dominant missing term.** Held-out χ², background off:
+
+| model | held-out χ² |
+|---|---|
+| `b(φ)` only | 4.79 |
+| `b(φ)` + `a` on 6×6×8 | 1.99 |
+| `b(φ)` + `a` on 10×10×12 | 1.66 |
+| `b(φ)` + `a` on 16×16×18 | 1.37 |
+
+Compare the background, which only reached 4.49. Absorption gets χ² most of the way to 1.
+
+`a` is two physically different things superimposed. Splitting it into its φ-averaged and
+φ-varying parts gives a static component of ~6% rms and a φ-varying one of ~3% rms. The static
+part is not absorption at all — absorption must change as the crystal turns — it is mdx2's
+detector flat field `d(x,y)`, which a fine `a` grid absorbs because `d` is just `a` without φ
+dependence. Note it is *not* radial either (a radial polynomial explains only 9% of its
+variance), so it is not the background in disguise.
+
+The φ-varying part is real absorption, and there is a clean way to see it. Correlating that
+part at φ=0 against every other angle, it anti-correlates through the middle and returns to
+**+0.945 at φ=359.8°**, with a second maximum near 180°: a 180°-periodic pattern that closes
+the loop. The φ control points are fitted independently and the model is never told the scan is
+a full turn, so noise cannot produce this.
+
+**Caveat.** `a` and `c` are not yet fitted together, and they are not independent: `|s|` depends
+only on where a photon lands, never on φ, so a background is a *static* function of the detector
+— exactly the subspace the static part of `a` lives in. Fitting both at once will need the
+`a`-static/`c` competition resolved, most likely by adding `d(x,y)` as its own term with `a`
+restrained to be the part that actually moves with φ.

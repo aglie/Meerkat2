@@ -186,6 +186,104 @@ def refine_scale(intensity, sigma, frame, group, n_groups,
 
 
 @dataclass
+class AbsorptionResult:
+    control: np.ndarray          # frame number of each b control point
+    x: np.ndarray                # fitted b there
+    scale: np.ndarray            # b of each observation
+    a_coeffs: np.ndarray         # a on its (nx, ny, nphi) control grid, flattened
+    a_shape: tuple
+    a_grids: tuple               # the (x, y, phi) control positions
+    absorption: np.ndarray       # a of each observation
+    merged: np.ndarray
+    keep: np.ndarray
+    chi2: float
+    history: list = field(default_factory=list)
+
+    def a_grid(self):
+        """``a`` reshaped to (nx, ny, nphi), for looking at."""
+        return self.a_coeffs.reshape(self.a_shape)
+
+
+def refine_scale_and_absorption(
+        intensity, sigma, frame, det_x, det_y, group, n_groups,
+        n_control=37, alpha=1.0, n_cycles=15,
+        a_shape=(8, 8, 12), alpha_xy=1.0, alpha_phi=1.0,
+        detector_shape=None, outlier_sigma=5.0, frame_range=None, verbose=False):
+    """Refine ``I = a(x, y, phi) * b(phi) * I_0`` -- absorption and illuminated volume.
+
+    The background is deliberately absent, so that what absorption does to the reconstruction
+    can be seen on its own. See :mod:`mdx.absorption` for the gauge that keeps ``a`` and ``b``
+    from trading their shared phi dependence back and forth.
+    """
+    from .absorption import (fit_absorption, laplacian_xy_operator, normalise_per_phi,
+                             second_derivative_phi_operator, trilinear_operator)
+
+    intensity = np.asarray(intensity, dtype=np.float64)
+    sigma = np.asarray(sigma, dtype=np.float64)
+    frame = np.asarray(frame, dtype=np.float64)
+    det_x = np.asarray(det_x, dtype=np.float64)
+    det_y = np.asarray(det_y, dtype=np.float64)
+    if np.any(sigma <= 0):
+        raise ValueError("all sigmas must be positive; filter out zero-count runs first")
+
+    lo, hi = frame_range if frame_range is not None else (frame.min(), frame.max())
+    control = np.linspace(lo, hi, n_control)
+    M = interpolation_operator(frame, control)
+    B = second_derivative_operator(n_control)
+
+    if detector_shape is None:
+        detector_shape = ((det_x.min(), det_x.max()), (det_y.min(), det_y.max()))
+    a_grids = (
+        np.linspace(detector_shape[0][0], detector_shape[0][1], a_shape[0]),
+        np.linspace(detector_shape[1][0], detector_shape[1][1], a_shape[1]),
+        np.linspace(lo, hi, a_shape[2]),
+    )
+    Ma = trilinear_operator(np.stack([det_x, det_y, frame], axis=1), a_grids)
+    reg = [laplacian_xy_operator(a_shape), second_derivative_phi_operator(a_shape)]
+
+    x = np.ones(n_control)
+    a_coeffs = np.ones(int(np.prod(a_shape)))
+    keep = np.ones(len(intensity), dtype=bool)
+    history = []
+
+    for cycle in range(n_cycles):
+        b = M @ x
+        a = Ma @ a_coeffs
+        combined = a * b
+
+        merged, _ = merge(intensity[keep], sigma[keep], combined[keep], group[keep], n_groups)
+        z = (intensity / combined - merged[group]) / (sigma / combined)
+        finite = np.isfinite(merged[group])
+        keep = finite & (np.abs(z) <= outlier_sigma) if outlier_sigma else finite.copy()
+        i0 = merged[group]
+
+        # b, against what a and the merged intensity leave over.
+        x = _fit_scale(intensity[keep], sigma[keep], (a * i0)[keep], M[keep], B, alpha)
+        x = x / np.mean((M[keep] @ x) * a[keep])
+        b = M @ x
+
+        # a, given b and I_0 (mdx2 Table 2, row a, with d = 1 and c = 0).
+        a_coeffs = fit_absorption(intensity[keep], sigma[keep], (b * i0)[keep], Ma[keep],
+                                  reg, [alpha_xy, alpha_phi])
+        a_coeffs = normalise_per_phi(a_coeffs, a_shape)
+        a = Ma @ a_coeffs
+
+        combined = a * b
+        chi2 = np.mean(((intensity[keep] - combined[keep] * i0[keep]) / sigma[keep]) ** 2)
+        history.append({"cycle": cycle, "chi2": float(chi2), "n_used": int(keep.sum())})
+        if verbose:
+            print(f"  cycle {cycle}: chi2={chi2:9.4f}  used={keep.sum():>9d}  "
+                  f"b in [{b[keep].min():.3f}, {b[keep].max():.3f}]  "
+                  f"a in [{a[keep].min():.3f}, {a[keep].max():.3f}]")
+
+    b, a = M @ x, Ma @ a_coeffs
+    merged, _ = merge(intensity[keep], sigma[keep], (a * b)[keep], group[keep], n_groups)
+    return AbsorptionResult(control=control, x=x, scale=b, a_coeffs=a_coeffs, a_shape=a_shape,
+                            a_grids=a_grids, absorption=a, merged=merged, keep=keep,
+                            chi2=float(history[-1]["chi2"]), history=history)
+
+
+@dataclass
 class ScaleBackgroundResult:
     control: np.ndarray          # frame number of each b control point
     x: np.ndarray                # fitted b at those control points
