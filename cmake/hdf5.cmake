@@ -46,12 +46,17 @@ function(DownloadBitshuffleFor targetName)
 endfunction()
 
 function(DownloadHDF5For targetName)
-    find_package(HDF5)
+    # Meerkat2 uses the C++ API, so a system HDF5 is only usable if it ships the CXX component;
+    # asking for it here means we fall back to building HDF5 ourselves when it is missing.
+    find_package(HDF5 COMPONENTS C CXX)
     if (HDF5_FOUND AND NOT CMAKE_TOTAL_STATIC)
         target_include_directories(${targetName} PUBLIC ${HDF5_INCLUDE_DIR})
-        target_link_libraries(${targetName} hdf5)
+        target_link_libraries(${targetName} ${HDF5_LIBRARIES})
         add_library(hdf5_local STATIC IMPORTED)
         add_library(download_hdf5 STATIC IMPORTED)
+        # DownloadBitshuffleFor needs this to point the bitshuffle build at hdf5.h. Without it
+        # the plugin fails to compile whenever HDF5 is already installed on the system.
+        set(HDF5_INSTALL_INCLUDE_DIR ${HDF5_INCLUDE_DIR})
     else ()
         message(STATUS "HDF5 library will be downloaded and compiled statically")
         set(HDF5_EXTERNALLY_CONFIGURED 1)
