@@ -81,6 +81,71 @@ def merge(intensity, sigma, scale, group, n_groups):
     return merged, den
 
 
+def group_median(values, group, n_groups):
+    """Median of ``values`` within each group. NaN for groups with nothing in them."""
+    values = np.asarray(values, dtype=np.float64)
+    order = np.lexsort((values, group))
+    v, g = values[order], group[order]
+    idx = np.arange(n_groups)
+    start = np.searchsorted(g, idx, side="left")
+    stop = np.searchsorted(g, idx, side="right")
+    count = stop - start
+
+    out = np.full(n_groups, np.nan)
+    ok = count > 0
+    mid = start + count // 2
+    lower = v[np.clip(mid - 1, 0, max(len(v) - 1, 0))] if len(v) else np.zeros(n_groups)
+    upper = v[np.clip(mid, 0, max(len(v) - 1, 0))] if len(v) else np.zeros(n_groups)
+    odd = (count % 2 == 1) & ok
+    even = (count % 2 == 0) & ok
+    out[odd] = upper[odd]
+    out[even] = 0.5 * (lower[even] + upper[even])
+    return out
+
+
+#: MAD of a Gaussian, in units of its standard deviation.
+_MAD_PER_SIGMA = 0.6744897501960817
+
+
+def robust_outlier_mask(intensity, sigma, scale, group, n_groups, threshold=3.0,
+                        min_multiplicity=4):
+    """Blessing-style rejection: drop observations far from their voxel's median.
+
+    Keeps an observation when ``|I - median(I)| <= threshold * s``, with the median taken over
+    the symmetry-equivalent observations of that voxel on the common scale, and ``s`` the median
+    absolute deviation of the same.
+
+    This is not sigma clipping, and for contamination it is the better test. A hot pixel arrives
+    with enormous counts, and for Poisson data its error bar grows as the square root of them --
+    so it partly hides behind its own sigma. It also drags the mean it would be compared
+    against. The median does neither: it does not move, and the MAD does not inflate.
+
+    ``s`` is the MAD, but floored by what the quoted errors predict a MAD should be. Without
+    that floor the test has a hole: where more than half the observations of a voxel happen to
+    be identical -- easily done at low counts -- the MAD is exactly zero, and then *no* deviation
+    however vast counts as significant, so the one hot observation walks straight through. The
+    scatter of a voxel cannot honestly be smaller than its error bars, so take the larger of the
+    two.
+
+    Groups with fewer than ``min_multiplicity`` observations are left alone: a MAD from two or
+    three numbers says nothing about which of them is wrong.
+    """
+    scale = np.asarray(scale, dtype=np.float64)
+    scaled = np.asarray(intensity, dtype=np.float64) / scale
+    scaled_sigma = np.asarray(sigma, dtype=np.float64) / scale
+
+    med = group_median(scaled, group, n_groups)
+    dev = np.abs(scaled - med[group])
+    mad = group_median(dev, group, n_groups)
+    floor = _MAD_PER_SIGMA * group_median(scaled_sigma, group, n_groups)
+    spread = np.maximum(np.nan_to_num(mad), np.nan_to_num(floor))
+
+    count = np.bincount(group, minlength=n_groups)
+    testable = (count[group] >= min_multiplicity) & (spread[group] > 0) \
+        & np.isfinite(med[group])
+    return ~(testable & (dev > threshold * spread[group]))
+
+
 def _fit_scale(intensity, sigma, i0, M, B, alpha):
     """One regularised least-squares step for ``b`` with the merged intensity held fixed.
 

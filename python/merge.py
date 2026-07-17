@@ -41,6 +41,12 @@ def build_arg_parser():
     p.add_argument("--cycles", type=int, default=20)
     p.add_argument("--bragg-radius", type=float, default=0.25)
     p.add_argument("--max-pixels", type=int, default=5000)
+    p.add_argument("--reject-threshold", type=float, default=3.0,
+                   help="Blessing-style rejection: drop observations further than this many "
+                        "MAD from their voxel's median before merging (default: 3; 0 disables)")
+    p.add_argument("--reject-min-multiplicity", type=int, default=4,
+                   help="do not attempt rejection on voxels with fewer observations than this "
+                        "(default: 4); a MAD from two numbers means nothing")
     p.add_argument("--keep-bragg", action="store_true",
                    help="keep the Bragg region in the output map; it is always excluded from "
                         "the fit, this only affects what is merged and written")
@@ -48,13 +54,33 @@ def build_arg_parser():
 
 
 def load_and_filter(path, args):
+    """Split the table into what may be fitted and what may be merged.
+
+    These are not the same question. The fit wants only well-behaved diffuse scattering, so it
+    excludes the Bragg region entirely. The output map, on the other hand, is nicer with the
+    Bragg peaks in it.
+
+    What must never reach either is a hot pixel. The percentile cut removes those, but it
+    removes the Bragg peaks with them -- they are the brightest thing on the detector. So when
+    Bragg is being kept, follow mdx2 and separate the two by *where* they are: a strong voxel at
+    an integer hkl is a Bragg peak, a strong voxel anywhere else is a hot pixel, a salt crystal
+    or a zinger. mdx2 puts it as flagging "any strong pixels that are not covered by the
+    ellipsoidal masks".
+
+    This is a backstop, not the cure. A hot pixel is summed into a run's counts at
+    reconstruction and cannot be taken out again here; see make_mask.py.
+    """
     t = table.load(path)
     n_runs = len(t)
-    keep = filters.sampling_mask(t.n_pixels, max_pixels=args.max_pixels) & (t.sigma > 0)
-    fit_ok = keep & filters.bragg_mask(t.hkl(), args.bragg_radius) \
-        & filters.counting_mask(t.sum_counts, 10) \
-        & filters.intensity_percentile_mask(t.intensity, 99.9)
-    if not args.keep_bragg:
+    base = filters.sampling_mask(t.n_pixels, max_pixels=args.max_pixels) & (t.sigma > 0)
+
+    away_from_bragg = filters.bragg_mask(t.hkl(), args.bragg_radius)
+    not_strong = filters.intensity_percentile_mask(t.intensity, 99.9)
+
+    fit_ok = base & away_from_bragg & not_strong & filters.counting_mask(t.sum_counts, 10)
+    if args.keep_bragg:
+        keep = base & ~(~not_strong & away_from_bragg)
+    else:
         keep = fit_ok
     return t, keep, fit_ok, n_runs
 
@@ -155,6 +181,20 @@ def main(argv=None):
                 @ m["a_coeffs"])
         scale[off:off + len(sub)] = b
         off += len(sub)
+
+    # Blessing-style rejection against each voxel's own median, before averaging. This is the
+    # last line of defence against anything the masks and the strong-but-not-Bragg rule missed.
+    # It is deliberately a median/MAD test rather than sigma clipping: a hot pixel's Poisson
+    # sigma grows with its own contamination, so it hides behind its error bar, and it drags
+    # the mean it would be compared to. The median does neither.
+    if args.reject_threshold > 0:
+        good = scaling.robust_outlier_mask(I, sig, scale, group_m, len(uniq_m),
+                                           threshold=args.reject_threshold,
+                                           min_multiplicity=args.reject_min_multiplicity)
+        n_rej = int((~good).sum())
+        print(f"\n  median/MAD rejection at {args.reject_threshold} MAD: dropped {n_rej:,} of "
+              f"{len(I):,} observations ({100*n_rej/len(I):.2f}%)")
+        I, sig, scale, group_m = I[good], sig[good], scale[good], group_m[good]
 
     merged, weight = scaling.merge(I, sig, scale, group_m, len(uniq_m))
     with np.errstate(divide="ignore"):

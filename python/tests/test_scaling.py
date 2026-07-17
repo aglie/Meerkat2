@@ -348,3 +348,85 @@ def test_mdx2_gauge_destroys_the_absolute_level():
         I, sig, fr, s, g, ng, n_control=25, alpha=0.1, n_cheb=13, lam_offset=1e-4,
         fit_g=False, gauge_min_zero=True, n_cycles=40)
     assert res.offset.mean() < 0.5 * c_true.mean()
+
+
+# --- Blessing-style median/MAD rejection ------------------------------------------------
+
+def test_group_median_matches_numpy():
+    rng = np.random.default_rng(0)
+    group = rng.integers(0, 20, 500)
+    values = rng.normal(size=500)
+    got = scaling.group_median(values, group, 20)
+    for g in range(20):
+        np.testing.assert_allclose(got[g], np.median(values[group == g]))
+
+
+def test_group_median_handles_empty_groups():
+    got = scaling.group_median(np.array([1.0, 2.0]), np.array([0, 0]), 3)
+    np.testing.assert_allclose(got[0], 1.5)
+    assert np.isnan(got[1]) and np.isnan(got[2])
+
+
+def test_mad_rejection_catches_a_hot_pixel_that_sigma_clipping_would_miss():
+    """Why median/MAD and not sigma: a Poisson outlier hides behind its own error bar."""
+    n = 20
+    I = np.full(n, 10.0)
+    I[0] = 618056.0                      # a real hot pixel, from the Si data
+    sigma = np.sqrt(I)                   # Poisson: the outlier's sigma is enormous
+    group = np.zeros(n, dtype=int)
+
+    good = scaling.robust_outlier_mask(I, sigma, np.ones(n), group, 1, threshold=3.0)
+    assert not good[0], "the hot pixel survived MAD rejection"
+    assert good[1:].all(), "MAD rejection ate the good observations"
+
+    # and the merge is dragged badly if it is left in
+    dirty, _ = scaling.merge(I, sigma, np.ones(n), group, 1)
+    clean, _ = scaling.merge(I[good], sigma[good], np.ones(good.sum()), group[good], 1)
+    assert abs(clean[0] - 10.0) < 0.1
+    assert dirty[0] > 10.4, "expected the hot pixel to bias the merge"
+
+
+def test_mad_rejection_leaves_clean_data_alone():
+    rng = np.random.default_rng(1)
+    group = np.repeat(np.arange(200), 20)
+    I = rng.poisson(100, len(group)).astype(float)
+    good = scaling.robust_outlier_mask(I, np.sqrt(I), np.ones(len(I)), group, 200,
+                                       threshold=3.0)
+    # 3 MAD is about 2 sigma, so a few percent of clean Gaussian-ish data goes; not more
+    assert good.mean() > 0.90, f"rejected {100*(1-good.mean()):.1f}% of clean data"
+
+
+def test_mad_rejection_declines_to_judge_low_multiplicity():
+    """Two observations cannot tell you which of them is wrong."""
+    I = np.array([10.0, 1e6, 10.0, 1e6])
+    group = np.array([0, 0, 1, 1])
+    good = scaling.robust_outlier_mask(I, np.sqrt(I), np.ones(4), group, 2, threshold=3.0,
+                                       min_multiplicity=4)
+    assert good.all(), "rejected on a multiplicity of two, where MAD is meaningless"
+
+
+def test_mad_rejection_survives_zero_mad():
+    """Identical values give MAD 0; that must not condemn everything."""
+    I = np.array([5.0] * 10)
+    good = scaling.robust_outlier_mask(I, np.sqrt(I), np.ones(10), np.zeros(10, dtype=int), 1)
+    assert good.all()
+
+
+def test_zero_mad_does_not_let_an_outlier_through():
+    """The hole the sigma floor exists to close.
+
+    Where more than half a voxel's observations are identical the MAD is exactly zero, and a
+    bare MAD test then finds no deviation significant, however large.
+    """
+    I = np.array([5.0] * 15 + [1e6])
+    good = scaling.robust_outlier_mask(I, np.sqrt(I), np.ones(16), np.zeros(16, dtype=int), 1)
+    assert not good[-1], "an outlier walked through a zero MAD"
+    assert good[:-1].all()
+
+
+def test_mad_rejection_uses_the_scaled_intensity():
+    """Observations must be compared on the common scale, not as recorded."""
+    I = np.array([10.0, 20.0, 10.0, 20.0, 10.0, 20.0])
+    scale = np.array([1.0, 2.0, 1.0, 2.0, 1.0, 2.0])   # all the same once scaled
+    good = scaling.robust_outlier_mask(I, np.sqrt(I), scale, np.zeros(6, dtype=int), 1)
+    assert good.all(), "identical scaled intensities were rejected"

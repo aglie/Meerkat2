@@ -168,3 +168,69 @@ def test_joint_recovers_a_large_relative_scale_despite_private_voxels():
                                n_cycles=15, fit_absorption=False)
     lvl = [float(np.mean(res.scale[m["slice"]][res.keep[m["slice"]]])) for m in res.models]
     assert abs(lvl[0]/lvl[1] - 2.0)/2.0 < 0.08, f"recovered {lvl[0]/lvl[1]:.3f}, planted 2.0"
+
+
+# --- keeping Bragg while rejecting hot pixels -------------------------------------------
+
+import types
+import merge as merge_mod
+
+
+class FakeTable:
+    """Minimal stand-in for a VoxelTable, enough for load_and_filter."""
+    def __init__(self, hkl, intensity, n_pixels=None, sigma=None, counts=None):
+        self._hkl = np.asarray(hkl, dtype=float)
+        self.intensity = np.asarray(intensity, dtype=float)
+        self.n_pixels = np.full(len(self.intensity), 300) if n_pixels is None else n_pixels
+        self.sigma = np.sqrt(self.intensity) if sigma is None else sigma
+        self.sum_counts = self.intensity * 100 if counts is None else counts
+    def hkl(self):
+        return self._hkl
+    def __len__(self):
+        return len(self.intensity)
+
+
+def _filter(monkey_table, keep_bragg):
+    args = types.SimpleNamespace(max_pixels=5000, bragg_radius=0.25, keep_bragg=keep_bragg)
+    orig = merge_mod.table.load
+    merge_mod.table.load = lambda p: monkey_table
+    try:
+        return merge_mod.load_and_filter("ignored", args)
+    finally:
+        merge_mod.table.load = orig
+
+
+def test_keep_bragg_keeps_bragg_but_rejects_a_hot_pixel():
+    """The distinction that matters: both are strong, only one is at an integer hkl."""
+    hkl = [[2.0, 0.0, 0.0],      # a Bragg peak, strong -> keep when --keep-bragg
+           [2.5, 0.5, 0.5],      # a hot pixel, equally strong, nowhere near a node -> reject
+           [2.5, 0.5, 0.6]]      # ordinary diffuse -> keep
+    I = np.array([1e6, 1e6, 10.0])
+    # 99.9th percentile of 3 points sits between; make the two bright ones "strong"
+    I = np.array([1e6, 1e6] + [10.0] * 3000)
+    hkl = np.array(hkl[:2] + [[2.5, 0.5, 0.6]] * 3000)
+    t = FakeTable(hkl, I)
+    _, keep, fit_ok, _ = _filter(t, keep_bragg=True)
+    assert keep[0], "the Bragg peak was thrown away"
+    assert not keep[1], "the hot pixel was kept"
+    assert keep[2], "ordinary diffuse was thrown away"
+    # the fit must never see the Bragg peak, whatever the map does
+    assert not fit_ok[0] and not fit_ok[1]
+
+
+def test_without_keep_bragg_the_bragg_region_is_dropped():
+    hkl = np.array([[2.0, 0.0, 0.0]] + [[2.5, 0.5, 0.6]] * 3000)
+    I = np.array([1e6] + [10.0] * 3000)
+    t = FakeTable(hkl, I)
+    _, keep, _, _ = _filter(t, keep_bragg=False)
+    assert not keep[0]
+    assert keep[1]
+
+
+def test_keep_bragg_still_drops_rotation_axis_runs_and_zero_sigma():
+    hkl = np.array([[2.5, 0.5, 0.6]] * 4)
+    I = np.array([10.0, 10.0, 10.0, 10.0])
+    t = FakeTable(hkl, I, n_pixels=np.array([300, 999999, 300, 300]),
+                  sigma=np.array([3.0, 3.0, 0.0, 3.0]))
+    _, keep, _, _ = _filter(t, keep_bragg=True)
+    np.testing.assert_array_equal(keep, [True, False, False, True])

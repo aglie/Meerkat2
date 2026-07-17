@@ -26,6 +26,26 @@ Everything else below is detail, diagnosis, and the traps.
 
 ---
 
+## 0. Mask the hot pixels first
+
+**This one cannot be fixed later.** A voxel run is a *sum* over the pixels that hit it -- a
+median of ~275 -- so a hot pixel's counts are added into `sum_counts` at reconstruction and are
+indistinguishable afterwards. All the table keeps is the run's centroid, which is nowhere near
+the offending pixel. Get it before it goes in:
+
+```bash
+python make_mask.py hot.json --nx 1043 --ny 981 --out masks/hot_mask.h5 \
+       --check-frame ../frames/frame_00001.cbf
+```
+
+then `MASK masks/hot_mask.h5` in the .mrk. `hot.json` comes from `peakhunt --hot-pixels`.
+
+It costs nothing -- ten pixels out of a million, against a symmetry multiplicity of ~17 -- and
+on the Si data it removed **557 grossly contaminated runs from one sweep**, reading up to 43 740
+where the median is 11. Always pass `--check-frame`: `hot.json` uses (x = column, y = row),
+the transpose of meerkat's convention, and getting it backwards masks an innocent pixel and
+leaves the hot one in, silently.
+
 ## 1. Reconstruct into a table
 
 Take your usual `.mrk` and add:
@@ -87,6 +107,23 @@ python merge.py sweep1/table.h5 sweep2/table.h5 --laue m-3m \
 Read the agreement line it prints: `I_0 from sweep i / sweep 0` on the voxels both measure. That
 is the check that the sweeps landed on one scale, and it should be 1.0. On the Si data it is
 1.0002 with a 1.4% spread.
+
+**`--keep-bragg`** puts the Bragg peaks into the output map. They are *always* excluded from the
+fit whatever you pass; this only changes what gets merged and written. It is what you want for a
+final map and not for anything you intend to fit.
+
+Keeping Bragg means the blunt "reject the brightest 0.1%" rule can no longer be used, since
+Bragg *is* the brightest 0.1%. So with `--keep-bragg` the strong voxels are separated by where
+they sit, as mdx2 does: strong at an integer hkl is a Bragg peak and stays, strong anywhere else
+is a hot pixel, a salt crystal or a zinger and goes.
+
+**`--reject-threshold`** (default 3) is Blessing-style rejection against each voxel's own median
+before averaging: drop an observation more than 3 MAD from the median of its symmetry mates.
+Note this is a median/MAD test and not sigma clipping, deliberately -- a Poisson hot pixel's
+error bar grows as the square root of its own contamination, so it hides behind its sigma, and
+it drags the mean it would be compared against. The median does neither. Expect it to drop a few
+percent of perfectly good data too: 3 MAD is about 2 sigma, so the tails go. That is the price
+of the robustness and it is symmetric, so it does not bias the mean.
 
 All sweeps are refined against **one shared merged intensity**, so they land on a common scale
 by construction. Do not fit them separately and scale afterwards if you can avoid it: the ratio

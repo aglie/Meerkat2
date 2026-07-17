@@ -291,3 +291,38 @@ scale-only fit to within 0.1%, the absorption fit to 0.5% -- from the data alone
 
 `export_maps.py --scale-only` writes the `I = b(φ)·I₀` version, with neither absorption nor
 background.
+
+
+## Hot pixels, Bragg peaks, and robust rejection
+
+Three things that only bite on the *final* map, as opposed to the fit.
+
+**Hot pixels must be masked at reconstruction; there is no downstream fix.** A run is a sum over
+~275 pixels and its `sum_counts` already contains the hot one by the time the table exists. The
+only thing the table keeps about where those pixels were is the run's centroid, which is nowhere
+near the culprit. `make_mask.py` builds a meerkat mask from `peakhunt`'s `hot.json`; the .mrk
+then needs `MASK`, which nothing in this dataset had ever switched on. On the Si data two pixels
+sat at a **median of 412 158 and 823 485 counts** against a typical pixel's 8, and they had
+poisoned **557 runs in the long sweep alone**, reading up to 43 740 where the median is 11.
+After masking, the brightest non-Bragg run is 85.
+
+Note `hot.json` uses (x = column, y = row), the transpose of meerkat's convention. `make_mask.py
+--check-frame` verifies against a real frame, because getting it backwards masks an innocent
+pixel, leaves the hot one in, and says nothing.
+
+**Keeping Bragg costs you the percentile cut.** `--keep-bragg` puts the peaks in the map (they
+are always out of the fit regardless). But then "reject the brightest 0.1%" cannot be used, since
+Bragg *is* the brightest 0.1%. Separate them by position instead, as mdx2 does: strong at an
+integer node is a Bragg peak, strong anywhere else is contamination.
+
+**Rejection before merging is median/MAD, not sigma clipping.** `--reject-threshold` (default 3)
+implements the Blessing rule: drop an observation more than 3 MAD from the median of its
+symmetry mates. Sigma clipping is the wrong instrument here — a Poisson hot pixel's error bar
+grows as the square root of its own contamination, so it partly hides behind its sigma, and it
+drags the mean it would be compared against. The median does neither.
+
+One subtlety: the MAD is floored by what the quoted errors predict a MAD should be
+(0.6745 × median σ). Without the floor the test has a hole — where more than half a voxel's
+observations happen to be identical, easily done at low counts, the MAD is exactly zero and then
+*no* deviation however vast is significant, so the outlier walks through. A voxel's scatter
+cannot honestly be smaller than its error bars.
