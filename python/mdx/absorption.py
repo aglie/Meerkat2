@@ -11,10 +11,82 @@ Note what it is not. This is not spherical harmonics as in AIMLESS or SADABS: it
 interpolation of a 3D array of control points, a far more flexible model made tractable only by
 the redundancy of the data and by the smoothness regularizers.
 
-Unlike the background, absorption has real leverage. ``x`` and ``y`` are genuinely independent
-of ``hkl``, so an absorption surface across the detector is not something the merged intensity
+Absorption has real leverage in its *angular* part. ``x`` and ``y`` are genuinely independent of
+``hkl``, so the way absorption varies around the detector is not something the merged intensity
 can quietly absorb -- symmetry-equivalent observations of one voxel land all over the detector
 and must agree.
+
+Its *radial* part is another matter entirely, and this is the most important caveat in this
+package. Read the next section before trusting any radial profile that comes out of it.
+
+
+THE RADIAL PART OF ``a`` IS NOT DETERMINED BY THE DATA
+=====================================================
+A detector pixel always sees the same scattering angle: rotating the crystal does not move it.
+So |s| is a function of (x, y) alone, and
+
+    I_0(h) -> I_0(h) * g(|s|)      together with      a(x, y) -> a(x, y) / g(|s|)
+
+leaves *every* prediction identical, for any radial g. They cancel pixel by pixel. And nothing in
+the data resists it, because all the information in the merge comes from symmetry, and
+symmetry-equivalent observations share the same |s| by construction -- so symmetry has nothing
+to say about the radial profile. Adding a second sweep does not help: each sweep's ``a`` absorbs
+its own radial function of its own geometry.
+
+What fills the vacuum is the regularizer. And the Laplacian barely notices, since a near-linear
+radial ramp has almost no curvature, so it is close to free.
+
+Two traps come with this:
+
+* **Scanning the regularization weight gives a falsely reassuring answer.** Along an exactly
+  flat direction of chi^2 the minimiser of ``chi^2 + lambda*R`` is the minimiser of ``R``, for
+  every lambda. Stability in alpha is the signature of the disease, not of health. The valid
+  test is to constrain the radial part and see whether chi^2 notices. On the Si data it does
+  not: 1.3275 to 1.3298, on 7.7 million observations.
+
+* **Detector radius is not |s|.** With a tilted detector the two are not even monotonically
+  related, and a diagnostic binned by ``hypot(x - x0, y - y0)`` will report a small radial
+  component when the real one, binned by |s|, spans a factor of 1.8. Bin by |s|.
+
+Measured on the Si data, ``a`` redistributes intensity radially by 1.485x at |s| < 0.5 against
+0.810x at |s| ~ 1.2 -- and none of that is evidence. Whichever of the corrected and uncorrected
+maps looks better radially, that is the regularizer's taste, not the crystal's.
+
+:func:`normalise_per_shell` is the gauge that closes it, at the price of leaving real radial
+absorption uncorrected in ``I_0``. Only physics can do better: a crystal shape model, or a
+measured transmission curve. Symmetry cannot.
+
+
+A NOTE ON mdx2, AND SOMETHING TO THINK ABOUT
+--------------------------------------------
+mdx2's ``a`` has the same form and the same regularizers as this one -- 3D linear interpolation
+over (x, y, phi), a Laplacian across the detector, a second derivative along phi (their Table 1)
+-- and, as far as the paper describes, no gauge on the radial direction. The degeneracy above is
+a property of that formulation, not of this reimplementation, so **the radial dependence of
+mdx2's absorption correction appears to be set by its regularizer rather than by the data.**
+Their detector flat field ``d(x, y)`` is in the same position, and being static in (x, y) it is
+radial-degenerate too, so ``a``, ``d`` and the radial profile of ``I_0`` are a three-way tangle.
+
+This may not matter for the work mdx2 was written for. Its statistics are computed in shells of
+constant |s| (their section 3.4), and its interest is in how the diffuse scattering varies
+*within* a shell -- which is exactly the part that symmetry does determine. An arbitrary radial
+profile divides out of that analysis and would never show up.
+
+It matters here. A 3D-Delta-PDF is a Fourier transform of the map, and a spurious radial
+envelope is not something it forgives. It matters for anyone after absolute intensities too.
+
+**To think about**: is there any way to pin the radial part from the data alone? Ideas that have
+not been tried --
+
+* Vary the detector *distance* between sweeps, not just the swing. That changes the (x, y) -> |s|
+  mapping while the crystal absorption stays put, which is the one thing that could break the
+  degeneracy without importing physics from outside.
+* Fit a physical absorption model -- a crystal shape and a linear attenuation coefficient -- so
+  the radial and angular parts are tied together by one geometry rather than being free
+  functions. This is what the spherical-harmonic treatments approximate.
+* Measure the transmission curve directly.
+
+Until then: state the gauge, and do not read the radial profile as a measurement.
 
 The one thing to be careful of is that ``a`` and ``b`` share the phi axis, so
 
@@ -133,6 +205,58 @@ def normalise_per_phi(coeffs, shape):
     mean_per_phi = a.mean(axis=(0, 1), keepdims=True)
     mean_per_phi = np.where(np.abs(mean_per_phi) > 1e-12, mean_per_phi, 1.0)
     return (a / mean_per_phi).ravel()
+
+
+def shell_index(grids, unit_cell_free_s, n_shells=12):
+    """Label each control point of ``a`` with which |s| shell it sits in.
+
+    ``unit_cell_free_s`` gives |s| at each (x, y) control point; |s| does not depend on phi,
+    because rotating the crystal does not change the scattering angle of a detector pixel. That
+    fact is the whole problem -- see :func:`normalise_per_shell`.
+    """
+    s = np.asarray(unit_cell_free_s, dtype=np.float64)
+    edges = np.linspace(s.min(), s.max() + 1e-9, n_shells + 1)
+    lab = np.clip(np.searchsorted(edges, s, side="right") - 1, 0, n_shells - 1)
+    return np.repeat(lab, len(grids[2])), n_shells
+
+
+def normalise_per_shell(coeffs, shape, shell_lab, n_shells):
+    """Remove ``a``'s radial component: make it average to one on every |s| shell.
+
+    THE DEGENERACY THIS EXISTS TO CLOSE
+    -----------------------------------
+    ``a`` is indexed by detector position, and a detector pixel always sees the same scattering
+    angle -- rotating the crystal does not move it. So |s| is a function of (x, y) alone, and
+
+        I_0(h) -> I_0(h) * g(|s|)      together with      a(x, y) -> a(x, y) / g(|s|)
+
+    leaves every prediction identical, for any radial g. The two cancel exactly, pixel by pixel.
+    Nothing in the data resists this: symmetry-equivalent observations all share the same |s|, so
+    symmetry -- which is where all the information in the merge comes from -- says nothing
+    whatever about the radial profile. A second sweep does not help either: each sweep's ``a``
+    absorbs its own radial function of its own geometry.
+
+    That leaves the radial profile of the map determined by the regularizer, not the data. Worse,
+    the Laplacian barely notices: a near-linear radial ramp has almost no curvature, so it is
+    close to free. And the usual test -- scan the regularization weight and see if the answer
+    moves -- gives a *falsely reassuring* answer here, because along an exactly flat direction of
+    chi^2 the minimiser of chi^2 + lambda*R is the minimiser of R for every lambda. Stability in
+    alpha is the signature of the disease, not of health.
+
+    So the radial part has to be fixed by hand. This gauge pins it at unity per shell, which
+    means: ``a`` carries only the part of absorption that varies *around* a shell, which is the
+    part symmetry can actually see, and every radial effect -- real radial absorption included --
+    stays in ``I_0`` where it can be seen rather than silently reapportioned.
+    """
+    a = coeffs.reshape(shape).ravel()
+    out = a.copy()
+    for k in range(n_shells):
+        m = shell_lab == k
+        if m.any():
+            mean = a[m].mean()
+            if abs(mean) > 1e-12:
+                out[m] = a[m] / mean
+    return out
 
 
 def fit_absorption(intensity, sigma, predicted, M, regularizers, alphas):

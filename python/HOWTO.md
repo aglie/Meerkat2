@@ -164,6 +164,18 @@ its own. If you ever want *one* absorption model across geometries, it has to be
 in the crystal frame — by exit direction, which is what the spherical harmonics of SADABS and
 AIMLESS are for.
 
+**The radial profile of the map is not a measurement.** A detector pixel always sees the same
+|s| -- rotating the crystal does not move it -- so `a`'s radial part is exactly degenerate with
+`I₀`'s radial profile, and symmetry cannot break it because symmetry mates share |s| by
+construction. Whatever radial profile comes out is the regularizer's preference. On the Si data
+`a` redistributed intensity by 1.485× at low |s| against 0.810× at |s|≈1.2, and constraining it
+away cost 0.17% of χ² — i.e. nothing. Read `mdx.absorption`'s module docstring before trusting a
+radial profile, especially for a 3D-ΔPDF, which does not forgive a spurious radial envelope.
+
+Two traps go with it. **Scanning the regularization weight is not a valid test** — along a flat
+direction of χ² the answer is λ-independent by construction, so stability is the symptom, not
+the cure. And **detector radius is not |s|** on a tilted detector; bin diagnostics by |s|.
+
 **The background needs a background measurement.** If you have no crystal-out-of-beam scan, a
 radial background is separable from the spherically-averaged diffuse scattering only through the
 fact that `I₀` is multiplied by `b` and the background is not. That lever is `var(b)/mean(b)²` —

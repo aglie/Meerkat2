@@ -273,7 +273,8 @@ def refine_scale_and_absorption(
         intensity, sigma, frame, det_x, det_y, group, n_groups,
         n_control=37, alpha=1.0, n_cycles=15,
         a_shape=(8, 8, 12), alpha_xy=1.0, alpha_phi=1.0,
-        detector_shape=None, outlier_sigma=5.0, frame_range=None, verbose=False):
+        detector_shape=None, outlier_sigma=5.0, frame_range=None, verbose=False,
+        shell_s=None, n_shells=12):
     """Refine ``I = a(x, y, phi) * b(phi) * I_0`` -- absorption and illuminated volume.
 
     The background is deliberately absent, so that what absorption does to the reconstruction
@@ -281,7 +282,8 @@ def refine_scale_and_absorption(
     from trading their shared phi dependence back and forth.
     """
     from .absorption import (fit_absorption, laplacian_xy_operator, normalise_per_phi,
-                             second_derivative_phi_operator, trilinear_operator)
+                             normalise_per_shell, second_derivative_phi_operator,
+                             shell_index, trilinear_operator)
 
     intensity = np.asarray(intensity, dtype=np.float64)
     sigma = np.asarray(sigma, dtype=np.float64)
@@ -305,6 +307,13 @@ def refine_scale_and_absorption(
     )
     Ma = trilinear_operator(np.stack([det_x, det_y, frame], axis=1), a_grids)
     reg = [laplacian_xy_operator(a_shape), second_derivative_phi_operator(a_shape)]
+
+    # If given |s| at each (x, y) control point, strip a's radial component: it is exactly
+    # degenerate with the radial profile of I_0 and no amount of data can separate them. See
+    # mdx.absorption.normalise_per_shell.
+    shell_lab = None
+    if shell_s is not None:
+        shell_lab, n_shells = shell_index(a_grids, shell_s, n_shells)
 
     x = np.ones(n_control)
     a_coeffs = np.ones(int(np.prod(a_shape)))
@@ -330,6 +339,8 @@ def refine_scale_and_absorption(
         # a, given b and I_0 (mdx2 Table 2, row a, with d = 1 and c = 0).
         a_coeffs = fit_absorption(intensity[keep], sigma[keep], (b * i0)[keep], Ma[keep],
                                   reg, [alpha_xy, alpha_phi])
+        if shell_lab is not None:
+            a_coeffs = normalise_per_shell(a_coeffs, a_shape, shell_lab, n_shells)
         a_coeffs = normalise_per_phi(a_coeffs, a_shape)
         a = Ma @ a_coeffs
 
