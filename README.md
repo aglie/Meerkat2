@@ -118,8 +118,6 @@ of a voxel.
 
 ## Output format (Yell)
 
-## Output format (Yell)
-
 Reconstructions are saved in the Yell file format, an HDF5-based format originally defined for the program Yell. These files can be used for calculation and refinement of the 3D-∆PDF.
 
 Each file contains a 3D data array along with metadata:
@@ -164,3 +162,50 @@ cmake -B build -DCMAKE_BUILD_TYPE=Release -DCMAKE_TOTAL_STATIC=OFF
 ```
 
 Requires CMake 3.24+ and a C++17 compiler.
+
+## Repository map
+
+### C++ — reconstruction (this directory)
+
+Reads detector frames + an XDS orientation and reconstructs reciprocal space, either as a dense
+rebinned array (`OUTPUT_MODE ARRAY`, the classic behaviour) or as a table of voxel runs
+(`OUTPUT_MODE TABLE`, for the scaling pipeline). Built with CMake; produces two executables,
+`Meerkat2` and `meerkat2-write-yell`.
+
+| area | files |
+|---|---|
+| entry point, reconstruction loops | `main.cpp` |
+| parameters, `.mrk` and `XPARM.XDS` parsing | `ReconstructionParameters.{h,cpp}` |
+| geometry, pixel → hkl | `Geometry.{h,cpp}` |
+| per-pixel corrections (polarization, solid angle, absorption) | `Corrections.{h,cpp}` |
+| frame loading (CBF, HDF5) | `AbstractImageLoader`, `CBFImageLoader`, `HDFImageLoader`, `HDFDataReader`, `ImageLoaderFactory`, `libs/nanocbf/` |
+| dense array output (Yell format) | `OutputData.{h,cpp}` |
+| voxel-run table output | `VoxelTable.{h,cpp}` |
+| HDF5 helpers | `Hdf5HelperFun*.{h,cpp}` |
+| `meerkat2-write-yell` tool (one authoritative Yell writer, shared with python) | `write_yell.cpp` |
+| HDF5 / Eigen / CBFlib / bitshuffle download + build | `cmake/`, `CMakeLists.txt` |
+
+The `.mrk` keywords, `OUTPUT_MODE TABLE`, and the table's on-disk layout are documented in the
+[Usage](#usage) and [Output format](#output-format-voxel-table) sections above.
+
+### Python — scaling, absorption, background, merging (`python/`)
+
+An mdx2-style pipeline that reads the voxel-run tables and fits the corrections the
+reconstruction cannot: illuminated volume `b(φ)`, absorption `a(x,y,φ)`, background `c(s)`, then
+merges sweeps and symmetry-expands to a final map. Pure python (numpy/scipy/h5py); no build.
+
+* [`python/README.md`](python/README.md) — the reasoning and evidence, with a table of all five
+  CLI scripts and the `mdx` library modules.
+* [`python/HOWTO.md`](python/HOWTO.md) — the step-by-step recipe to run it on a new crystal.
+* `python/tests/` — `pytest` suite (`cd python && python -m pytest tests -q`).
+
+### Documentation
+
+| file | what |
+|---|---|
+| `README.md` (this file) | the C++ reconstruction program, and this map |
+| `python/README.md` | the scaling pipeline: why it does what it does |
+| `python/HOWTO.md` | the scaling pipeline: how to run it |
+
+Per-crystal analysis write-ups live with the data, not in the repo — each processed dataset gets
+an `ANALYSIS.md` next to its reconstructions recording what was done and what to trust.

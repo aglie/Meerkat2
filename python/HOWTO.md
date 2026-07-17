@@ -22,7 +22,9 @@ python merge.py sweep1/table.h5 sweep2/table.h5 --laue m-3m \
        --out merged.h5 --sigma-out merged_sigma.h5
 ```
 
-Everything else below is detail, diagnosis, and the traps.
+Everything else below is detail, diagnosis, and the traps. (`fit_scale.py` also exists — it fits
+`b(φ)` alone, without absorption; `fit_absorption.py` supersedes it for normal use, so it is not
+part of the recipe here.)
 
 ---
 

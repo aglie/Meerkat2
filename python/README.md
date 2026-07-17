@@ -14,35 +14,68 @@ piecewise-linear function on a grid of control points, kept smooth by Tikhonov r
 Because both the model and the merged intensity `I₀` are unknown, the fit alternates: merge the
 equivalent observations with the model held fixed, then fit the model with `I₀` held fixed.
 
-**Implemented so far: `b` the illuminated volume, `c` the background offset, and `a` the
-absorption.** Still to come: the detector flat field `d`, fitting `a` and `c` together, and
-merging to a final map.
+**Implemented so far: `b` the illuminated volume, `c` the background offset, `a` the absorption,
+and joint multi-sweep merging with symmetry expansion.** Still to come: the detector flat field
+`d`, and fitting `a` and `c` together.
+
+This README is the *why* — the reasoning and the evidence behind each choice. For the *how* —
+the recipe to run on a new crystal — see [`HOWTO.md`](HOWTO.md).
+
+## The tools
+
+Five command-line scripts, each with `--help`, and the `mdx` library they share. Read a script's
+`--help` for its full option set; the reasoning behind what it does is in the sections below.
+
+| script | does | reasoning below |
+|---|---|---|
+| `make_mask.py` | build a detector mask of hot pixels from `peakhunt`'s `hot.json`, to apply at reconstruction | [Hot pixels](#hot-pixels-bragg-peaks-and-robust-rejection) |
+| `fit_scale.py` | fit `b(φ)` alone (`I = b·I₀`); the minimal fit, superseded by `fit_absorption.py` for real use | below |
+| `fit_absorption.py` | fit `b(φ)` and `a(x,y,φ)`, cross-validate, and report whether the absorption is real | [Absorption](#absorption) |
+| `merge.py` | fit several sweeps against one shared `I₀`, merge on a common scale, symmetry-expand to a full map | [Merging](#merging-the-two-runs) |
+| `export_maps.py` | apply a fit back to one sweep and write dense Yell maps (`--scale-only`, `--absorption`, or background) | [Yell output](#yell-output) |
+
+| `mdx` module | contents |
+|---|---|
+| `table` | reading the `OUTPUT_MODE TABLE` voxel-run files |
+| `symmetry` | Laue operators and grouping equivalent voxels (canonical keys) |
+| `filters` | keeping Bragg peaks and other outliers out of the fit |
+| `scaling` | the `b(φ)` fit, the joint multi-sweep fit, merging, and median/MAD rejection |
+| `background` | the `c(s)` Chebyshev offset and profiling `I₀` out |
+| `absorption` | the `a(x,y,φ)` trilinear model — **read its docstring on the radial degeneracy** |
+
+`fit_scale.py` and `fit_absorption.py` differ only in that the latter adds `a`; use
+`fit_absorption.py` unless you specifically want the scale in isolation.
 
 ## Usage
 
-Fit the scale alone:
+Typical run — mask, reconstruct (in `meerkat2`, see `HOWTO.md`), then fit and merge:
 
 ```bash
-python fit_scale.py table_run_0.h5 --laue m-3m --out scale_run_0.h5
+python make_mask.py hot.json --nx 1043 --ny 981 --out masks/hot.h5   # then MASK in the .mrk
+python fit_absorption.py table_run_0.h5 --laue m-3m                   # inspect
+python merge.py sweep1/table.h5 sweep2/table.h5 --laue m-3m \
+       --out merged.h5 --sigma-out merged_sigma.h5                    # merged, symmetry-expanded
 ```
 
-Fit scale and background, and write dense 3D maps back out in the old Yell format, readable by
-anything that reads a normal meerkat2 reconstruction:
+To write dense per-sweep maps in the old Yell format, readable by anything that reads a normal
+meerkat2 reconstruction:
 
 ```bash
 python export_maps.py table_run_0.h5 --signal signal.h5 --background background.h5
 ```
 
+<a name="yell-output"></a>
 The model is `I = b(φ)·I₀ + c(s)`, so the signal map holds `I₀ = (I − c)/b` and the background
 map holds `c`. The files are written by meerkat2's **own** writer (`meerkat2-write-yell`, built
 alongside `Meerkat2`), not by a second implementation of the format in python — the two are
 distinguishable by nothing more than whether the format string is tagged ASCII or UTF-8, and
 some viewers refuse the file over exactly that. `export_maps.py` finds the tool on `$PATH`, via
 `$MEERKAT2_WRITE_YELL`, or in a sibling build directory; if it is missing, a python fallback
-reproduces the C++ types exactly and `tests/test_yell_format.py` holds the two to that. The fit only ever sees the well behaved subset, but `b` and `c` are then applied
-to every run, so the maps cover the same voxels the classic reconstruction does. Both maps are
-masked to the measured voxels — 3.6% of a 601³ grid on the Si data — so they can be compared or
-added without claiming a background where nothing was measured.
+reproduces the C++ types exactly and `tests/test_yell_format.py` holds the two to that. The fit
+only ever sees the well behaved subset, but `b` and `c` are then applied to every run, so the
+maps cover the same voxels the classic reconstruction does. Both maps are masked to the measured
+voxels — 3.6% of a 601³ grid on the Si data — so they can be compared or added without claiming a
+background where nothing was measured.
 
 ## Where the redundancy comes from
 
@@ -150,6 +183,7 @@ scattering should. Held-out χ² improves 4.789 → 4.493, and `b` grows from 21
 peak-to-peak once the offset is in the model.
 
 
+<a name="absorption"></a>
 ## Absorption, `a(x, y, φ)`
 
 Trilinear interpolation on a 3D grid of control points, regularized by a 2D Laplacian across
@@ -243,33 +277,36 @@ AIMLESS are for -- rather than in detector coordinates.
 
 ## Merging the two runs
 
-Fit each dataset **separately**. Within one dataset the geometry is fixed, so `a(x, y, phi)` is
-properly parameterized; the objection above only applies to sharing one `a` across two swings.
-`fit_absorption.py` and `export_maps.py` each take a single table and make no cross-dataset
-assumption, so their output is sound as it stands.
+`merge.py` takes any number of sweeps and fits them **against one shared merged intensity**, so
+they land on a common scale by construction rather than by a ratio measured from an overlap
+afterwards. Each sweep keeps its own `a` and `b` — the objection above means absorption cannot
+be shared across swings — but `I₀` is common, and that is what ties the scales together. It then
+merges with inverse-variance weights and symmetry-expands the result to a full map. See
+`mdx.scaling.refine_joint`.
 
-What separate fits do not give you is a common scale. Each is gauge-fixed to `mean(a*b) = 1`
-over *its own* observations, so the two maps float independently and a relative scale has to
-come from the region they both measured.
+That the sweeps ended on a common scale is a question about `I₀`, not about the mean of `a·b`
+(those means are over each sweep's own detector region, where `a` differs, so they are not a
+relative scale — reading one off them gave 0.76 when the true exposure ratio was 0.50). `merge.py`
+reports the right thing: `I₀` from each sweep on the voxels they share. On the two Si sweeps it is
+**1.0002, spread 1.4%** — they agree to 0.02%.
 
-On the Si data the two maps overlap on 3.0 M voxels (1.4% of the grid), and there:
+The relative scale falls out of that shared `I₀` as **1.989**, which is the factor of 2 the old
+`double.mrk` applied by hand (`SCALES 2`): the model recovers it from the data alone, knowing
+nothing of exposure times. A good check on the whole chain.
 
-    relative scale high/long = 0.5027    ->    multiply the high map by 1.989
+> **Getting the relative scale right needs care.** Voxels a single sweep measures alone define
+> their own `I₀` and have zero residual at any scale — they carry no information about the
+> relative level yet outnumber the shared voxels and hold a naive alternating fit still (on the
+> Si data 54% and 82% of observations are of that kind, and twenty cycles moved the level only
+> from 1.15 towards 0.50 as far as 0.93). `mdx.scaling.fit_relative_levels` solves the levels
+> exactly instead, in logs where the model is linear and `I₀` profiles out and singly-measured
+> voxels drop out identically.
 
-**That is the factor of 2 already in the existing workflow** (`double.mrk` applies `SCALES 2` to
-the high run before merging). The scaling model recovers it from the data alone, to within 0.5%,
-having been told nothing about exposure times. It is a good check on the whole chain.
-
-The overlap also gives a reproducibility measure for free -- two independent measurements of the
-same crystal, which is what mdx2 calls CC_Rep:
-
-    CC on the overlap  = +0.9884   (+0.9834 in log space)
-    per-voxel agreement after scaling: 4.0% robust sigma
-
-To merge, feed the two `signal_abs_run_0.h5` maps to the existing merge step with the scales
-`1 1.989` rather than pre-doubling. Note the merge should be inverse-variance weighted to be
-correct, and the Yell format carries no errors, so a proper merge wants to go back to the
-tables. Merging maps is an approximation, if a good one at this level of agreement.
+Merging at the table level like this is tighter than merging the exported maps afterwards: the
+per-map overlap gives a reproducibility measure (mdx2's CC_Rep, two independent measurements of
+the same crystal) of **CC +0.9884, 4.0% robust per-voxel spread**, whereas the shared-`I₀`
+agreement above is 1.4%. Maps carry no errors, so merging them cannot weight by inverse variance;
+the tables can, which is why `merge.py` works from them.
 
 
 ## Does absorption actually help? Ask the other dataset
