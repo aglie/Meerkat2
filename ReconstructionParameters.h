@@ -27,12 +27,27 @@ struct ExperimentalParameters {
 
     vec3 polarization_plane_normal;
     float polarization_factor;
+    /// .mrk keyword DETECTOR.  Empty means "not stated", and the sensor
+    /// quantum-efficiency correction is then NOT applied -- see the warning
+    /// Meerkat2 prints at startup and BUGS_IDENTIFIED.md #1.
     string detector;
+    /// .mrk keyword DETECTOR_THICKNESS, mm.  Take it from the frame header
+    /// ("# Silicon sensor thickness 0.000450" in a Pilatus mini-CBF).
     float detector_thickness;
+    /// .mrk keyword DETECTOR_ABSORPTION_COEFFICIENT (alias SILICON), mm^-1.
+    /// 0 = derive it from the built-in NIST table at this wavelength.  Set it
+    /// explicitly to pin the SAME constant an integration program is using:
+    /// XDS derives 2.2334 mm^-1 for silicon at 0.827 A, ~7% below NIST/XCOM
+    /// and below what this table and dxtbx give (2.413), and the difference is
+    /// a smooth 2.6% ramp in 2theta between the two programs' intensities.
+    float detector_absorption_coefficient;
 
     ExperimentalParameters() :
             polarization_plane_normal(0, 1, 0),
-            polarization_factor(0.5)
+            polarization_factor(0.5),
+            detector(""),
+            detector_thickness(0),
+            detector_absorption_coefficient(0)
     {}
 };
 

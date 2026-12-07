@@ -19,6 +19,7 @@ endif()
 
 include(cmake/hdf5.cmake)
 include(cmake/CBFlib.cmake)
+include(cmake/zlib.cmake)
 
 include(ExternalProject)
 set(LIBEIGEN_DIR ${CMAKE_BINARY_DIR}/eigen-install)
@@ -67,6 +68,8 @@ set(SOURCE_FILES
 
 add_library(meerkat2-lib ${SOURCE_FILES})
 DownloadHDF5For(meerkat2-lib)
+# Reads the .cbf.gz frames that datasets are commonly archived as, and backs meerkat2-gzip.
+DownloadZlibFor(meerkat2-lib)
 
 
 set_target_properties(meerkat2-lib PROPERTIES
@@ -91,6 +94,18 @@ set_target_properties(meerkat2-write-yell PROPERTIES
         CXX_EXTENSIONS OFF
 )
 target_link_libraries(meerkat2-write-yell meerkat2-lib)
+
+# Packs frame directories into the .cbf.gz form the loader reads, with zlib's level and strategy
+# exposed so the speed/size tradeoff can be measured and chosen rather than guessed.
+add_executable(meerkat2-gzip gzip_frames.cpp)
+set_target_properties(meerkat2-gzip PROPERTIES
+        CXX_STANDARD 17
+        CXX_STANDARD_REQUIRED ON
+        CXX_EXTENSIONS OFF
+)
+target_link_libraries(meerkat2-gzip meerkat2-lib)
+find_package(Threads REQUIRED)
+target_link_libraries(meerkat2-gzip Threads::Threads)
 add_dependencies(meerkat2-lib eigen)
 target_link_libraries(Meerkat2 meerkat2-lib) #libcbf.a ${HDF5_LIBRARIES}
 

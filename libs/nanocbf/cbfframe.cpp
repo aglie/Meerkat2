@@ -28,6 +28,9 @@
 #include <regex>
 #include <iomanip>
 #include <cstring>
+#include <cerrno>
+#include <algorithm>
+#include <zlib.h>
 
 namespace nanocbf {
     // CBF magic number and tail
@@ -41,16 +44,82 @@ namespace nanocbf {
 
     CBFFrame::~CBFFrame() {}
 
-    bool CBFFrame::read(const std::string& filename) {
-        std::ifstream file(filename, std::ios::binary);
-        if (!file.is_open()) {
-            m_error = "Could not open file: " + filename;
-            return false;
+    namespace {
+        const size_t GZ_CHUNK = 1 << 18;
+
+        bool hasGzSuffix(const std::string& filename) {
+            return filename.size() > 3 && filename.compare(filename.size() - 3, 3, ".gz") == 0;
         }
 
+        // Reads a whole file, inflating it when it is gzip-compressed. zlib's gz* API passes
+        // uncompressed input through untouched, so a plain .cbf and an archived .cbf.gz travel the
+        // same code path and the parsing below never needs to know which one it was handed.
+        bool slurpMaybeGzipped(const std::string& filename, std::vector<uint8_t>& out, std::string& error) {
+            gzFile file = gzopen(filename.c_str(), "rb");
+            if (file == nullptr) {
+                error = "Could not open file: " + filename;
+                return false;
+            }
+            gzbuffer(file, GZ_CHUNK);
+
+            std::vector<uint8_t> chunk(GZ_CHUNK);
+            int n;
+            while ((n = gzread(file, chunk.data(), unsigned(chunk.size()))) > 0)
+                out.insert(out.end(), chunk.begin(), chunk.begin() + n);
+
+            // A damaged stream is signalled in two different ways, and both have to be checked.
+            // Corrupt deflate data returns -1, but a *truncated* file ends the loop with a plain 0
+            // and reports itself only through gzerror. Testing the return value alone would let a
+            // half-decompressed frame through as if it were a complete short file, which is
+            // exactly the way a partially copied archive would corrupt a reconstruction silently.
+            int errnum = Z_OK;
+            const char* msg = gzerror(file, &errnum);
+            if (n < 0 || errnum != Z_OK) {
+                error = "Could not read file: " + filename + " (" +
+                        (errnum == Z_ERRNO ? std::strerror(errno) : (msg != nullptr ? msg : "corrupt stream")) + ")";
+                gzclose(file);
+                out.clear();
+                return false;
+            }
+            gzclose(file);
+            return true;
+        }
+
+        // Writes a buffer out, gzip-compressing it when the file name asks for it, so that writing
+        // to "frame.cbf.gz" cannot silently produce an uncompressed file under a misleading name.
+        bool spitMaybeGzipped(const std::string& filename, const std::vector<uint8_t>& bytes) {
+            if (!hasGzSuffix(filename)) {
+                std::ofstream file(filename, std::ios::binary);
+                if (!file.is_open())
+                    return false;
+                file.write(reinterpret_cast<const char*>(bytes.data()), std::streamsize(bytes.size()));
+                return bool(file);
+            }
+
+            gzFile file = gzopen(filename.c_str(), "wb");
+            if (file == nullptr)
+                return false;
+            gzbuffer(file, GZ_CHUNK);
+
+            size_t written = 0;
+            while (written < bytes.size()) {
+                const unsigned todo = unsigned(std::min(GZ_CHUNK, bytes.size() - written));
+                const int n = gzwrite(file, bytes.data() + written, todo);
+                if (n <= 0) {
+                    gzclose(file);
+                    return false;
+                }
+                written += size_t(n);
+            }
+            return gzclose(file) == Z_OK;
+        }
+    } // namespace
+
+    bool CBFFrame::read(const std::string& filename) {
         // Read entire file
-        std::vector<uint8_t> fileData((std::istreambuf_iterator<char>(file)), std::istreambuf_iterator<char>());
-        file.close();
+        std::vector<uint8_t> fileData;
+        if (!slurpMaybeGzipped(filename, fileData, m_error))
+            return false;
 
         // Find _array_data.data section (this is where user header should end)
         std::string fileContent(fileData.begin(), fileData.end());
@@ -135,36 +204,36 @@ namespace nanocbf {
             return false;
         }
 
-        std::ofstream file(filename, std::ios::binary);
-        if (!file.is_open()) {
-            return false;
-        }
-
         // Compress binary data first to get size and MD5
         std::vector<uint8_t> compressed = compressData(data);
 
+        // Assembled in memory rather than streamed out, so that the same bytes can be handed
+        // either to a plain file or to the gzip writer.
+        std::vector<uint8_t> out;
+
+        auto append = [&out](const std::string& text) {
+            out.insert(out.end(), text.begin(), text.end());
+        };
+
         // Write CBF prefix (version and data section name)
-        std::string cbfPrefix = generateCbfPrefix(filename);
-        file.write(cbfPrefix.c_str(), cbfPrefix.size());
+        append(generateCbfPrefix(filename));
 
         // Write user header or default header if empty
-        std::string headerToWrite = header.empty() ? generateDefaultHeader() : header;
-        file.write(headerToWrite.c_str(), headerToWrite.size());
+        append(header.empty() ? generateDefaultHeader() : header);
 
         // Generate and write _array_data.data section
-        std::string arrayDataSection = generateArrayDataSection(compressed);
-        file.write(arrayDataSection.c_str(), arrayDataSection.size());
+        append(generateArrayDataSection(compressed));
 
         // Write magic number
-        file.write(reinterpret_cast<const char*>(CBF_MAGIC.data()), CBF_MAGIC.size());
+        out.insert(out.end(), CBF_MAGIC.begin(), CBF_MAGIC.end());
 
         // Write compressed binary data
-        file.write(reinterpret_cast<const char*>(compressed.data()), compressed.size());
+        out.insert(out.end(), compressed.begin(), compressed.end());
 
         // Write tail
-        file.write(CBF_TAIL.c_str(), CBF_TAIL.size());
+        append(CBF_TAIL);
 
-        return true;
+        return spitMaybeGzipped(filename, out);
     }
 
 
@@ -340,6 +409,12 @@ namespace nanocbf {
         // Find last slash or backslash for directory separation
         size_t lastSlash = filepath.find_last_of("/\\");
         std::string filename = (lastSlash == std::string::npos) ? filepath : filepath.substr(lastSlash + 1);
+
+        // Strip the archive suffix first, so that "frame.cbf.gz" is named after the frame rather
+        // than after the archive.
+        if (hasGzSuffix(filename)) {
+            filename = filename.substr(0, filename.size() - 3);
+        }
 
         // Remove .cbf extension if present
         size_t dotPos = filename.find_last_of('.');

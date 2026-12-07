@@ -418,7 +418,9 @@ void check_all_frames_exist(const ReconstructionParameters& par) {
     //TODO: move this check to abstract loader, since it is hard to figure out from hdf5 whether it is all good
     for(int i=par.first_image; i<=par.last_image; i+=par.frame_increment) {
         string filename = format_template(par.data_filename_template, i);
-        if(!file_exists(filename))
+        // Accepts the gzipped frame as well, so that a template naming plain .cbf files still
+        // passes once the dataset has been archived. The loader resolves the name the same way.
+        if(resolve_data_filename(filename).empty())
             throw FileNotFound(filename);
     }
 }
@@ -453,6 +455,7 @@ int main(int argc, char* argv[]) {
         load_xparm(par.xparm_filename, par.exp);
 
         cout << "Loaded experimental parameters" << endl;
+        cout << describe_detector_correction(par.exp) << endl << endl;
 
         check_all_frames_exist(par);
 

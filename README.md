@@ -26,6 +26,9 @@ LOWER_LIMITS -6 -6 -22
 SYMMETRIC_LIMITS
 POLARIZATION_PLANE_NORMAL 1 0 0
 POLARIZATION_FACTOR 0.99
+DETECTOR Pilatus_Si
+DETECTOR_THICKNESS 0.45
+DETECTOR_ABSORPTION_COEFFICIENT 2.4135
 OUTPUT_FILENAME reconstruction.h5
 MASK masks/mask.h5
 ```
@@ -47,6 +50,9 @@ LOWER_LIMITS -6 -6 -22
 SYMMETRIC_LIMITS
 POLARIZATION_PLANE_NORMAL 1 0 0
 POLARIZATION_FACTOR 0.99
+DETECTOR Pilatus_Si
+DETECTOR_THICKNESS 0.45
+DETECTOR_ABSORPTION_COEFFICIENT 2.4135
 OUTPUT_FILENAME reconstruction.h5
 MASK masks/mask.h5
 ```
@@ -55,7 +61,7 @@ MASK masks/mask.h5
 
 | Keyword | Arguments | Description                                                                                                                                                                              |
 |---|---|------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|
-| `DATA_FILE_TEMPLATE` | path | Path to raw frames. For CBF files, replace the frame number with `?` characters following the XDS convention. For HDF5 files, provide the file path directly without wildcards.          |
+| `DATA_FILE_TEMPLATE` | path | Path to raw frames. For CBF files, replace the frame number with `?` characters following the XDS convention. For HDF5 files, provide the file path directly without wildcards. Individually gzipped CBF frames (`.cbf.gz`) are read directly — see [Gzipped frames](#gzipped-frames).          |
 | `HDF5_DATASET_NAME` | path | Internal HDF5 dataset path to the 3D frame array (e.g. `/entry/data/data`). Required when the input is an HDF5 file. The dataset must have dimensions `[num_frames, height, width]`.    |
 | `XPARM_FILE` | path | Path to `XPARM.XDS` or `GXPARM.XDS` with the crystal orientation matrix determined by XDS.                                                                                               |
 | `FIRST_FRAME` | n | First frame number to reconstruct.                                                                                                                                                       |
@@ -70,11 +76,112 @@ MASK masks/mask.h5
 | `MASK` | path | Path to an HDF5 mask file. Must contain a dataset `/data` with the same pixel dimensions as the detector: 1 = reconstruct, 0 = ignore. Use to mask hot pixels, beamstop, etc.            |
 | `MICROSTEP_FRAMES` | n | Number of sub-steps per frame. Use n > 1 to reduce aliasing when rotation steps are coarse (e.g. 1 degree). Default: 1.                                                                  |
 | `RECONSTRUCT_EVERY_NTH_FRAME` | n | Reconstruct every n-th frame and skip the rest. Speeds up calculation at a price of ignoring experimental data, useful for seeing reconstructions live during an experiment. Default: 1. |
-| `DETECTOR` | name | Detector type (e.g. `Pilatus_Si`). Used for absorption correction. Default: no correction.                                                                                               |
-| `DETECTOR_THICKNESS` | mm | Detector sensor thickness in mm. Used together with `DETECTOR` for absorption correction.                                                                                                |
+| `DETECTOR` | `Pilatus_Si` \| `None` | Sensor type, for the quantum-efficiency correction. **If omitted the correction is not applied** and Meerkat2 prints a warning — see the note below. `None` opts out without the warning. Any other value is an error. |
+| `DETECTOR_THICKNESS` | mm | Sensor thickness. Take it from the frame header (`# Silicon sensor thickness 0.000450` in a Pilatus mini-CBF); do not assume it.                                                          |
+| `DETECTOR_ABSORPTION_COEFFICIENT` (alias `SILICON`) | 1/mm | Linear absorption coefficient of the sensor. Default 0 = derive it from the built-in NIST table at this wavelength. Set it to pin the same constant your integration program uses.        |
 | `OUTPUT_MODE` | ARRAY \| TABLE | `ARRAY` (default) writes the classic rebinned 3D array in Yell format. `TABLE` writes a table of voxel runs instead, see below.                                                          |
 | `RUN_GAP_FRAMES` | n | `TABLE` mode only. Number of frames a voxel may go unmeasured before the crossing is considered finished and the next hit starts a new run. Default: 20.                                 |
 | `MAX_PIXELS_PER_RUN` | n | `TABLE` mode only. Discard runs built from more than n pixels. Removes voxels sitting on the rotation axis, which stare at the same part of reciprocal space for the whole sweep. Default: 0 (keep everything). |
+
+### Sensor efficiency: state it, and match it to your integration program
+
+A silicon sensor absorbs a larger fraction of the beam at oblique incidence, so
+its efficiency rises with 2θ:
+
+```
+QE(2θ) = 1 - exp(-μ·t / cos 2θ)
+```
+
+For a 0.45 mm sensor at 0.827 Å that is 0.663 at 2θ = 0 and 0.918 at 2θ = 64° —
+a **1.39× ramp**. With a detector facing the beam, 2θ depends only on |q|, so the
+ramp is exactly radial in reciprocal space and therefore indistinguishable from a
+Debye–Waller factor. Leaving it out biases every ADP and every absolute scale
+derived from the reconstruction.
+
+Meerkat2 prints, at startup, exactly which sensor correction it is applying and
+with which constants. Read that line.
+
+Two constants have to agree with whatever integrated your Bragg data, or the two
+datasets will differ by a smooth ramp in 2θ that looks like a real physical
+effect:
+
+- **thickness** — the frame header is the authority.
+- **μ** — Meerkat2's built-in NIST table gives 2.419 mm⁻¹ for silicon at
+  0.827 Å; dxtbx/DIALS gives 2.4135; **XDS derives 2.2334 for itself**, about 7 %
+  low, which alone is a 2.6 % ramp across a 64° detector. Either pin XDS's
+  `SILICON=` to the table value, or pin Meerkat2's
+  `DETECTOR_ABSORPTION_COEFFICIENT` to XDS's — but pin one of them.
+
+## Gzipped frames
+
+Frame directories are commonly archived one file at a time as `.cbf.gz`, and Meerkat2 reads that
+form directly, inflating each frame in memory as it loads it. Nothing needs to be unpacked first,
+and mixed directories are fine.
+
+The `.gz` suffix is also looked through when the frames are found, so the template does not have to
+be edited when a dataset is archived or unpacked:
+
+```
+DATA_FILE_TEMPLATE ../frames/sample_?????.cbf      # finds sample_00001.cbf.gz too
+DATA_FILE_TEMPLATE ../frames/sample_?????.cbf.gz   # equally fine, and finds the plain frame too
+```
+
+Decompression happens on the same background thread that already prefetches the next frame, so on
+a Pilatus 2M frame it costs a few milliseconds and is hidden behind the reconstruction of the
+previous frame. Archived frames are typically around a quarter of their original size — the CBF
+data is byte-offset compressed already, so do not expect the ratio of raw images.
+
+Only CBF is handled this way. A gzipped HDF5 file has to be unpacked before use.
+
+### Archiving frames: `meerkat2-gzip`
+
+`meerkat2-gzip` packs and unpacks frame directories. It compresses many frames at once, and it
+verifies every archive by inflating it and comparing against the original before anything is
+deleted:
+
+```bash
+meerkat2-gzip frames/                                  # compress, keeping the originals
+meerkat2-gzip --remove-input frames/                   # compress and delete each verified original
+meerkat2-gzip -d frames/                               # unpack again
+meerkat2-gzip --template "frames/img_?????.cbf" --first 1 --last 3600
+```
+
+Originals are kept unless `--remove-input` is given, and an original is only ever removed after its
+archive has been verified. Existing output files are skipped unless `--force` is passed. A frame
+that fails is reported and counted, the rest of the run continues, and the exit status is non-zero.
+
+The compression level is zlib's, `-l 0` through `-l 9`, **defaulting to 1**. Level 1 is the right
+choice for warm data — frames still being indexed, integrated and reconstructed — because it runs
+at a few hundred MB/s and already gives most of the size gzip can. **Use `-l 6` for data being
+archived**, where a few more percent is worth roughly ten times the compression time.
+
+The gains fall off quickly for byte-offset-compressed CBF data, so the choice is worth measuring
+rather than guessing — `--benchmark` reports the tradeoff on a sample of the actual frames and
+writes nothing:
+
+```
+$ meerkat2-gzip --benchmark frames/
+
+ level          size of original     seconds       MB/s in
+----------------------------------------------------------
+     1       3852895       31.0%        0.03         396.8
+     6       3248410       26.2%        0.31          37.8
+     9       3102855       25.0%        2.87           4.1
+```
+
+On that data level 6 costs ten times the time of level 1 to save five further percentage points,
+and level 9 costs seventy times the time to save six — which is why the default is 1, and why 6 is
+worth reaching for only when the data is being put away rather than worked on. `--strategy`
+(`default`, `filtered`, `huffman`, `rle`) is exposed for the same reason; the default is almost
+always right for detector data.
+
+Frames are gzipped whole and byte for byte, so unpacking reproduces the original file exactly and
+the archives are ordinary gzip files that `gunzip` reads. Nothing re-encodes the CBF itself.
+
+A directory is searched recursively but only CBF frames are taken from it, so pointing the tool at
+a processing directory does not sweep up `XDS.INP` and the `.LP` logs along with the data; pass
+`--all-files` to take everything, or name the files outright. `meerkat2-gzip --help` lists the
+remaining options (`-j` threads, `-n` dry run, `-q` quiet, `--no-verify`).
 
 ## Output format (voxel table)
 
@@ -139,7 +246,7 @@ Reconstructed reciprocal space can be visualised with [DensityViewer](https://ma
 
 ## Building from source
 
-Meerkat2 uses CMake and automatically downloads its dependencies (HDF5, Eigen, bitshuffle) during the build:
+Meerkat2 uses CMake and automatically downloads its dependencies (HDF5, Eigen, bitshuffle, zlib) during the build:
 
 ```bash
 cmake -B build -DCMAKE_BUILD_TYPE=Release
@@ -153,9 +260,10 @@ cmake -B build -DCMAKE_BUILD_TYPE=Release -DTARGET_ARCH=arm64   # Apple Silicon
 cmake -B build -DCMAKE_BUILD_TYPE=Release -DTARGET_ARCH=x86_64  # Intel
 ```
 
-HDF5 and bitshuffle are built from source and linked statically, so the binary does not depend on
-whatever HDF5 happens to be installed on the machine. To link against a system HDF5 instead (it
-must provide the C++ API):
+HDF5, bitshuffle and zlib are built from source and linked statically, so the binary does not
+depend on whatever HDF5 happens to be installed on the machine. (The HDF5 built here is configured
+without external I/O filters and so brings no zlib of its own; zlib is fetched separately for
+reading `.cbf.gz` frames.) To link against a system HDF5 instead (it must provide the C++ API):
 
 ```bash
 cmake -B build -DCMAKE_BUILD_TYPE=Release -DCMAKE_TOTAL_STATIC=OFF
@@ -169,8 +277,8 @@ Requires CMake 3.24+ and a C++17 compiler.
 
 Reads detector frames + an XDS orientation and reconstructs reciprocal space, either as a dense
 rebinned array (`OUTPUT_MODE ARRAY`, the classic behaviour) or as a table of voxel runs
-(`OUTPUT_MODE TABLE`, for the scaling pipeline). Built with CMake; produces two executables,
-`Meerkat2` and `meerkat2-write-yell`.
+(`OUTPUT_MODE TABLE`, for the scaling pipeline). Built with CMake; produces three executables,
+`Meerkat2`, `meerkat2-write-yell` and `meerkat2-gzip`.
 
 | area | files |
 |---|---|
@@ -178,12 +286,13 @@ rebinned array (`OUTPUT_MODE ARRAY`, the classic behaviour) or as a table of vox
 | parameters, `.mrk` and `XPARM.XDS` parsing | `ReconstructionParameters.{h,cpp}` |
 | geometry, pixel → hkl | `Geometry.{h,cpp}` |
 | per-pixel corrections (polarization, solid angle, absorption) | `Corrections.{h,cpp}` |
-| frame loading (CBF, HDF5) | `AbstractImageLoader`, `CBFImageLoader`, `HDFImageLoader`, `HDFDataReader`, `ImageLoaderFactory`, `libs/nanocbf/` |
+| frame loading (CBF, CBF.gz, HDF5) | `AbstractImageLoader`, `CBFImageLoader`, `HDFImageLoader`, `HDFDataReader`, `ImageLoaderFactory`, `libs/nanocbf/` |
 | dense array output (Yell format) | `OutputData.{h,cpp}` |
 | voxel-run table output | `VoxelTable.{h,cpp}` |
 | HDF5 helpers | `Hdf5HelperFun*.{h,cpp}` |
 | `meerkat2-write-yell` tool (one authoritative Yell writer, shared with python) | `write_yell.cpp` |
-| HDF5 / Eigen / CBFlib / bitshuffle download + build | `cmake/`, `CMakeLists.txt` |
+| `meerkat2-gzip` tool (batch frame archiving, with the zlib knobs exposed) | `gzip_frames.cpp` |
+| HDF5 / Eigen / CBFlib / bitshuffle / zlib download + build | `cmake/`, `CMakeLists.txt` |
 
 The `.mrk` keywords, `OUTPUT_MODE TABLE`, and the table's on-disk layout are documented in the
 [Usage](#usage) and [Output format](#output-format-voxel-table) sections above.

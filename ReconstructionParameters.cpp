@@ -248,12 +248,22 @@ ReconstructionParameters load_refinement_parameters(string filename) {
             // TODO: decide the above
         else if (keyword == "POLARIZATION_FACTOR")
             in >> par.exp.polarization_factor;
-        else if (keyword == "DETECTOR")
+        else if (keyword == "DETECTOR") {
             in >> par.exp.detector;
+            // A typo here used to be silent: an unrecognised name simply meant
+            // "no sensor correction", with no message.  See BUGS_IDENTIFIED.md #1.
+            if (par.exp.detector != "Pilatus_Si" && par.exp.detector != "None")
+                throw_parser_error(filename, in,
+                    "DETECTOR must be Pilatus_Si (apply the silicon sensor "
+                    "quantum-efficiency correction) or None (do not), got \""
+                    + par.exp.detector + "\"");
+        }
         else if (keyword == "DETECTOR_THICKNESS")
             in >> par.exp.detector_thickness;
-        else if ( keyword == "DETECTOR")
-            in >> par.exp.detector;
+        // XDS spells this SILICON; accept both so a .mrk and an XDS.INP can be
+        // checked against each other by eye.
+        else if (keyword == "DETECTOR_ABSORPTION_COEFFICIENT" || keyword == "SILICON")
+            in >> par.exp.detector_absorption_coefficient;
         else if (keyword == "MICROSTEP_FRAMES")
             in >> par.microsteps[2];
         else if (keyword == "RECONSTRUCT_EVERY_NTH_FRAME")

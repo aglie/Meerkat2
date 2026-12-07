@@ -6,6 +6,8 @@
 
 #include "Geometry.h"
 
+#include <sstream>
+
 struct EnergyAttenuationLine {
     float energy, attenuation;
 };
@@ -136,7 +138,8 @@ const MaterialAttenuationParameters helium_attenuation_params = {
          {1.50000E+01, 1.363E-02},
          {2.00000E+01, 1.183E-02}}};
 
-float transmission(string material, float wavelength, float path_length) {
+/// Linear attenuation coefficient of `material` at `wavelength`, in mm^-1.
+float attenuation_coefficient(string material, float wavelength) {
     //TODO: add new mediums as needed. In the last years we have never measured in helium
     MaterialAttenuationParameters mat;
     if(material == "Air") {
@@ -161,6 +164,20 @@ float transmission(string material, float wavelength, float path_length) {
     if(photon_energy > last->energy)
         throw ValueOutsideRange();
 
+    // BUG (identified 2026-09-02, see BUGS_IDENTIFIED.md #2): this interpolates
+    // mu/rho LINEARLY IN ENERGY, but mu/rho falls roughly as E^-3 between
+    // absorption edges, so the table's coarse spacing makes the linear chord sit
+    // well above the true curve in the middle of an interval.  Measured error
+    // against log-log interpolation of the same table:
+    //     0.827 A (14.99 keV)  +0.2 %   <- sits on the 15 keV node, harmless
+    //     0.700 A (17.71 keV) +12.4 %
+    //     0.500 A (24.80 keV) +23.1 %
+    //     1.000 A (12.40 keV) +25.1 %
+    // The fix is log-log interpolation (linear in log(E) vs log(mu/rho)), which
+    // is how these tables are meant to be read:
+    //     ln(m) = ln(m_l) + (ln(E)-ln(E_l)) * (ln(m_r)-ln(m_l))/(ln(E_r)-ln(E_l))
+    // Not changed yet because every dataset processed so far is at 0.827 A,
+    // where the two agree; changing it now would silently shift those.
     //make linear interpolation between nearest points
     auto right = begin(mass_attenuation_coefficients);
     while(right->energy<photon_energy)
@@ -172,9 +189,20 @@ float transmission(string material, float wavelength, float path_length) {
 
     auto interpolated_value = (right->attenuation * dE_val + left->attenuation * (dE_step-dE_val))/dE_step;
 
-    auto mu = 0.1 * density * interpolated_value;
+    return 0.1 * density * interpolated_value;   // cm^-1 -> mm^-1
+}
 
-    return exp(-mu*path_length);
+float transmission(string material, float wavelength, float path_length) {
+    return exp(-attenuation_coefficient(material, wavelength) * path_length);
+}
+
+/// The silicon absorption coefficient actually in use: the .mrk override if one
+/// was given, otherwise the built-in table.  One place, so the startup report
+/// and the per-pixel correction can never disagree.
+float detector_attenuation_coefficient(ExperimentalParameters & experiment) {
+    if (experiment.detector_absorption_coefficient > 0)
+        return experiment.detector_absorption_coefficient;
+    return attenuation_coefficient("Silicon", experiment.wavelength);
 }
 
 float calculate_correction_coefficient(ExperimentalParameters & experiment, int x, int y) {
@@ -232,7 +260,8 @@ float calculate_correction_coefficient(ExperimentalParameters & experiment, int 
     if (experiment.detector=="Pilatus_Si") {
         auto ray_len_in_detector = experiment.detector_thickness/cos_detected_ray_angle;
 
-        auto pilatus_photon_efficiency = 1 - transmission("Silicon", experiment.wavelength, ray_len_in_detector);
+        auto pilatus_photon_efficiency =
+                1 - exp(-detector_attenuation_coefficient(experiment) * ray_len_in_detector);
         res*=pilatus_photon_efficiency;
     }
 
@@ -240,4 +269,38 @@ float calculate_correction_coefficient(ExperimentalParameters & experiment, int 
 
     //TODO: Get a Bragg datasets for testing the corrections
     //TODO: Get a lot of air scattering from synchrotron to test the corrections
+}
+
+/// What Meerkat2 is about to do to the detector efficiency, in words, for the
+/// startup banner.  Printed rather than assumed because the whole class of bug
+/// in BUGS_IDENTIFIED.md #1 was a correction that was skipped in silence.
+string describe_detector_correction(ExperimentalParameters & experiment) {
+    ostringstream o;
+    o.precision(6);
+    if (experiment.detector.empty()) {
+        o << "WARNING: no DETECTOR given, so the sensor quantum-efficiency\n"
+             "         correction is NOT applied.  On a 0.45 mm silicon Pilatus at\n"
+             "         0.827 A that leaves a smooth 1.39x radial ramp in the output,\n"
+             "         which is degenerate with a Debye-Waller factor.  Add\n"
+             "             DETECTOR Pilatus_Si\n"
+             "             DETECTOR_THICKNESS <mm, from the frame header>\n"
+             "         or DETECTOR None to say you meant it.";
+        return o.str();
+    }
+    if (experiment.detector == "None") {
+        o << "Detector sensor efficiency: NOT corrected (DETECTOR None).";
+        return o.str();
+    }
+    float mu = detector_attenuation_coefficient(experiment);
+    float t = experiment.detector_thickness;
+    o << "Detector sensor efficiency: " << experiment.detector
+      << ", thickness " << t << " mm, mu = " << mu << " /mm"
+      << (experiment.detector_absorption_coefficient > 0 ? " (given)" : " (from the built-in table)")
+      << "\n    QE = 1-exp(-mu*t/cos(2theta)) = " << (1 - exp(-mu * t))
+      << " at 2theta=0 and " << (1 - exp(-mu * t / cos(60 * PI_F / 180))) << " at 2theta=60 deg"
+      << "\n    Pin DETECTOR_ABSORPTION_COEFFICIENT (= XDS's SILICON) to the value your"
+         "\n    integration program uses, or the two will differ by a ramp in 2theta.";
+    if (t <= 0)
+        o << "\nWARNING: DETECTOR_THICKNESS is " << t << " -- the correction will do nothing.";
+    return o.str();
 }
