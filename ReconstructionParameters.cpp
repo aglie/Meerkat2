@@ -6,7 +6,7 @@
 #include <set>
 #include <sstream>
 #include "ReconstructionParameters.h"
-#include "HDFDataReader.h"
+#include <H5Cpp.h>
 
 
 template<class T>
@@ -357,25 +357,49 @@ ReconstructionParameters load_refinement_parameters(string filename) {
         if(!file_exists(par.data_filename_template))
             throw FileNotFound(par.data_filename_template);
 
-        // Opened here, before any loader thread exists, so that a wrong dataset name is a parser
-        // error rather than an uncaught exception later.
-        size_t n_frames = 0;
-        try {
-            HDFDataReader reader(par.data_filename_template, par.hdf5_dataset_name);
-            n_frames = reader.no_frames();
-        } catch (const std::exception&) {
-            throw_error(filename, "cannot open the dataset " + par.hdf5_dataset_name + " in " +
-                                  par.data_filename_template + " (`h5ls -r` lists what is there)");
+        // The dataset is checked here, before any loader thread exists, so that every problem with
+        // it is a parser error. Read with plain H5Cpp rather than HDFDataReader, whose rank check
+        // is an assert (gone in a release build) and which prints its own messages.
+        const string where = "the dataset " + par.hdf5_dataset_name + " in " + par.data_filename_template;
+        hsize_t dims[3] = {0, 0, 0};
+        int rank = -1;
+        {
+            // Quiet only for this check: a missing dataset is reported below, in our words.
+            H5E_auto2_t old_func;
+            void* old_data;
+            H5::Exception::getAutoPrint(old_func, &old_data);
+            H5::Exception::dontPrint();
+            struct RestorePrint {
+                H5E_auto2_t f; void* d;
+                ~RestorePrint() { H5::Exception::setAutoPrint(f, d); }
+            } restore{old_func, old_data};
+            try {
+                H5::H5File file(par.data_filename_template, H5F_ACC_RDONLY);
+                H5::DataSet dataset = file.openDataSet(par.hdf5_dataset_name);
+                H5::DataSpace space = dataset.getSpace();
+                rank = space.getSimpleExtentNdims();
+                if (rank == 3)
+                    space.getSimpleExtentDims(dims);
+            } catch (const H5::Exception&) {
+                throw_error(filename, "cannot open " + where + " (`h5ls -r` lists what is there)");
+            }
         }
+        if(rank != 3)
+            throw_error(filename, where + " has " + to_string(rank) +
+                                  " dimensions; it must be [frames, height, width]");
+        const size_t n_frames = dims[0];
         if(n_frames==0)
-            throw_error(filename, "the dataset " + par.hdf5_dataset_name + " in " +
-                                  par.data_filename_template + " holds no frames");
+            throw_error(filename, where + " holds no frames");
 
         // Frames are numbered from 1, as XDS numbers them (frame n is dataset index n-1). Without
         // LAST_FRAME, run to the end of the dataset: the file probe below would find the one file
         // on every try and run off the end.
         if(par.last_image==numeric_limits<size_t>::max())
             par.last_image = n_frames;
+        if(par.first_image < 1 || par.last_image > n_frames || par.first_image > par.last_image)
+            throw_error(filename, "FIRST_FRAME " + to_string(par.first_image) + " to LAST_FRAME " +
+                                  to_string(par.last_image) + " is outside " + where + ", which holds frames 1 to " +
+                                  to_string(n_frames) + " (numbered from 1, as in XDS)");
     }
 
     if(par.last_image==numeric_limits<size_t>::max()) {

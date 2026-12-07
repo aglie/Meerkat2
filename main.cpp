@@ -473,18 +473,18 @@ int main(int argc, char* argv[]) {
 
     }catch(const FileNotFound& f_err) {
         cout << "Error: file \"" << f_err.filename << "\" does not exist." << endl;
-        return 0;
+        return 1;
     } catch (const std::bad_alloc&) {
         cout  << endl << "Error: not enough operating memory." << endl;
-        return 0;
+        return 1;
 //    } catch (const CBFError& e) {
 //        cout << endl << "Error: file \"" << e.filename << "\" is not a valid cbf file. Use the program 2cbf from xds package to convert it to proper cbf format." << endl;
     } catch (const ParserError& e) {
         cout << e.description;
-        return 0;
+        return 1;
     } catch (const MaskError& e) {
         cout << e.description;
-        return 0;
+        return 1;
     } catch (const H5::Exception& e) {
         cout << endl << "Error: HDF5: " << e.getFuncName() << ": " << e.getDetailMsg() << endl;
         return 1;
