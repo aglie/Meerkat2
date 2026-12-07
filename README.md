@@ -37,6 +37,10 @@ MASK masks/mask.h5
 
 For HDF5 input, provide the file path directly in `DATA_FILE_TEMPLATE` (no `?` wildcards) and specify the internal dataset path with `HDF5_DATASET_NAME`. To find the correct dataset path, inspect your file with `h5ls -r yourfile.h5`.
 
+Frames in an HDF5 file are numbered **from 1, as XDS numbers them**: frame n is index n−1 along
+the dataset's first axis. An `XPARM.XDS` that XDS wrote for the same stack is therefore used as it
+is, and `FIRST_FRAME` / `LAST_FRAME` default to the whole dataset (1 to n). Frame 0 does not exist.
+
 ```
 # reconstruct.mrk
 
@@ -64,8 +68,8 @@ MASK masks/mask.h5
 | `DATA_FILE_TEMPLATE` | path | Path to raw frames. For CBF files, replace the frame number with `?` characters following the XDS convention. For HDF5 files, provide the file path directly without wildcards. Individually gzipped CBF frames (`.cbf.gz`) are read directly — see [Gzipped frames](#gzipped-frames).          |
 | `HDF5_DATASET_NAME` | path | Internal HDF5 dataset path to the 3D frame array (e.g. `/entry/data/data`). Required when the input is an HDF5 file. The dataset must have dimensions `[num_frames, height, width]`.    |
 | `XPARM_FILE` | path | Path to `XPARM.XDS` or `GXPARM.XDS` with the crystal orientation matrix determined by XDS.                                                                                               |
-| `FIRST_FRAME` | n | First frame number to reconstruct.                                                                                                                                                       |
-| `LAST_FRAME` | n | Last frame number to reconstruct. Can be omitted.                                                                                                                                        |
+| `FIRST_FRAME` | n | First frame number to reconstruct. Default 1. HDF5 frames are numbered from 1, as in XDS.                                                                                                 |
+| `LAST_FRAME` | n | Last frame number to reconstruct. Can be omitted: CBF then runs to the last frame file found, HDF5 to the end of the dataset.                                                             |
 | `NUMBER_OF_PIXELS` | Nh Nk Nl | Number of voxels in the output grid along h, k, l. Should be odd.                                                                                                                        |
 | `LOWER_LIMITS` | h k l | Minimum h, k, l values in the reconstructed volume. For 3D-∆PDF calculations, use integer values.                                                                                        |
 | `UPPER_LIMITS` | h k l | Maximum h, k, l values. Alternatively, use `SYMMETRIC_LIMITS`.                                                                                                                           |
@@ -278,7 +282,8 @@ Requires CMake 3.24+ and a C++17 compiler.
 Reads detector frames + an XDS orientation and reconstructs reciprocal space, either as a dense
 rebinned array (`OUTPUT_MODE ARRAY`, the classic behaviour) or as a table of voxel runs
 (`OUTPUT_MODE TABLE`, for the scaling pipeline). Built with CMake; produces three executables,
-`Meerkat2`, `meerkat2-write-yell` and `meerkat2-gzip`.
+`Meerkat2`, `meerkat2-write-yell` and `meerkat2-gzip`, plus the test `meerkat2-test-hdf5-loader`
+(`ctest` in the build directory).
 
 | area | files |
 |---|---|
@@ -292,6 +297,7 @@ rebinned array (`OUTPUT_MODE ARRAY`, the classic behaviour) or as a table of vox
 | HDF5 helpers | `Hdf5HelperFun*.{h,cpp}` |
 | `meerkat2-write-yell` tool (one authoritative Yell writer, shared with python) | `write_yell.cpp` |
 | `meerkat2-gzip` tool (batch frame archiving, with the zlib knobs exposed) | `gzip_frames.cpp` |
+| HDF5 loader test (generated stack, frame ↔ pixels, .mrk frame defaults) | `test_hdf5_loader.cpp` |
 | HDF5 / Eigen / CBFlib / bitshuffle / zlib download + build | `cmake/`, `CMakeLists.txt` |
 
 The `.mrk` keywords, `OUTPUT_MODE TABLE`, and the table's on-disk layout are documented in the

@@ -10,6 +10,7 @@
 #include <string>
 #include <assert.h>
 #include <array>
+#include <mutex>
 
 using namespace H5;
 
@@ -73,6 +74,14 @@ vector<A> readVector(H5File& f, const string& datasetName) {
 }
 
 vector<size_t> getDatasetDimensions(H5File& f, const string& datasetName);
+
+/// The HDF5 library this links against is not built thread-safe: two threads inside it at once
+/// can corrupt its global ID tables ("not a VOL connector ID" on the next H5Fopen, or worse,
+/// silently). HDF5ImageLoader reads the next frame on a background thread, so every HDF5 call
+/// that can run while such a read is in flight -- mask and background loading, the voxel table
+/// writer, the array writer -- takes this lock, and so does the frame read itself. Calls made
+/// while no prefetch exists (parsing the .mrk, constructing the loader) do not need it.
+std::recursive_mutex& hdf5_mutex();
 
 #endif //MEERKAT2_HDF5HELPERFUNCITONS_H
 

@@ -59,6 +59,8 @@ public:
 bool file_exists(const string& filename);
 string format_template(string, size_t);
 string resolve_data_filename(const string& filename);
+/// True for a DATA_FILE_TEMPLATE naming one HDF5 file (.h5 / .hdf5) that holds all frames.
+bool is_hdf5_filename(const string& filename);
 vector<float> load_scales(const string& filename);
 
 class Microstep {

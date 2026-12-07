@@ -26,7 +26,7 @@ std::unique_ptr<AbstractImageLoader> createImageLoader(ReconstructionParameters 
     if (extension == ".cbf") {
         return std::make_unique<CBFImageLoader>(par);
         // return NULL;
-    } else if (extension == ".h5" || extension == ".hdf5") {
+    } else if (is_hdf5_filename(path.string())) {
         return std::make_unique<HDF5ImageLoader>(par);
     } else {
         throw std::runtime_error("Unsupported file type: " + extension);

@@ -6,11 +6,17 @@
 #include <regex>
 #include <sstream>
 #include <iomanip>
+#include <filesystem>
 #include "misc.h"
 
 bool file_exists(const string& filename) {
     ifstream in(filename);
     return in.good();
+}
+
+bool is_hdf5_filename(const string& filename) {
+    const string extension = std::filesystem::path(filename).extension().string();
+    return extension == ".h5" || extension == ".hdf5";
 }
 
 /// Finds the file a templated frame name actually refers to, allowing for gzip archiving.

@@ -15,6 +15,8 @@ AbstractImageLoader::AbstractImageLoader(const ReconstructionParameters & par) {
 }
 
 void AbstractImageLoader::load_mask(string mask_filename) {
+    // The HDF5 loader's first frame may still be being read on the prefetch thread.
+    std::lock_guard<std::recursive_mutex> lock(hdf5_mutex());
     if(mask_filename != "") {
         // load mask
         if(!file_exists(mask_filename)) {
@@ -34,6 +36,7 @@ void AbstractImageLoader::load_mask(string mask_filename) {
 }
 
 void AbstractImageLoader::load_background(string background_filename) {
+    std::lock_guard<std::recursive_mutex> lock(hdf5_mutex());
     if(background_filename != "") {
         // load background
         if(!file_exists(background_filename)) {

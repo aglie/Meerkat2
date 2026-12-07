@@ -4,6 +4,11 @@
 
 #include "Hdf5HelperFuncitons.h"
 
+std::recursive_mutex& hdf5_mutex() {
+    static std::recursive_mutex m;
+    return m;
+}
+
 template<>
 DataType getH5Type<int> () {
     return PredType::NATIVE_INT;

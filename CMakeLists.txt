@@ -109,6 +109,17 @@ target_link_libraries(meerkat2-gzip Threads::Threads)
 add_dependencies(meerkat2-lib eigen)
 target_link_libraries(Meerkat2 meerkat2-lib) #libcbf.a ${HDF5_LIBRARIES}
 
+# Walks the HDF5 frame loader over a small generated stack: run `ctest` in the build directory.
+enable_testing()
+add_executable(meerkat2-test-hdf5-loader test_hdf5_loader.cpp)
+set_target_properties(meerkat2-test-hdf5-loader PROPERTIES
+        CXX_STANDARD 17
+        CXX_STANDARD_REQUIRED ON
+        CXX_EXTENSIONS OFF
+)
+target_link_libraries(meerkat2-test-hdf5-loader meerkat2-lib)
+add_test(NAME hdf5-loader COMMAND meerkat2-test-hdf5-loader ${CMAKE_CURRENT_BINARY_DIR})
+
 #add_executable(TestYellFormat TestYellFormat.cpp)
 #target_link_libraries(TestYellFormat meerkat2-lib ${HDF5_LIBRARIES})
 

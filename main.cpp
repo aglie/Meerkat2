@@ -8,6 +8,7 @@
 #include "ImageLoaderFactory.h"
 #include "VoxelTable.h"
 #include <chrono>
+#include <H5Cpp.h>
 
 //this might help with error messages when mmap memory allocation fails
 //#if (defined(__MACH__) && defined(__APPLE__))
@@ -484,6 +485,12 @@ int main(int argc, char* argv[]) {
     } catch (const MaskError& e) {
         cout << e.description;
         return 0;
+    } catch (const H5::Exception& e) {
+        cout << endl << "Error: HDF5: " << e.getFuncName() << ": " << e.getDetailMsg() << endl;
+        return 1;
+    } catch (const std::exception& e) {
+        cout << endl << "Error: " << e.what() << endl;
+        return 1;
     }
 
     return 0;

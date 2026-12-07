@@ -20,6 +20,7 @@ void OutputData::save_data(string filename, ReconstructionParameters par) {
 /// the format a second time.
 void OutputData::save_data_as_is(string filename, const ReconstructionParameters& par) {
     //TODO: if rewrite flag - remove previous file
+    std::lock_guard<std::recursive_mutex> lock(hdf5_mutex());
     H5File file( filename, H5F_ACC_TRUNC );
 
     hsize_t s[] = {size[0], size[1], size[2]};

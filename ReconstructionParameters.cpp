@@ -6,6 +6,7 @@
 #include <set>
 #include <sstream>
 #include "ReconstructionParameters.h"
+#include "HDFDataReader.h"
 
 
 template<class T>
@@ -347,6 +348,34 @@ ReconstructionParameters load_refinement_parameters(string filename) {
             if(par.number_of_pixels[i] > 32767)
                 throw_error(filename, "OUTPUT_MODE TABLE stores voxel indices as 16 bit integers, so "
                                       "NUMBER_OF_PIXELS must not exceed 32767");
+    }
+
+    if(is_hdf5_filename(par.data_filename_template)) {
+        if(par.hdf5_dataset_name.empty())
+            throw_error(filename, "DATA_FILE_TEMPLATE is an HDF5 file, so HDF5_DATASET_NAME has to name the "
+                                  "[frames, height, width] dataset inside it");
+        if(!file_exists(par.data_filename_template))
+            throw FileNotFound(par.data_filename_template);
+
+        // Opened here, before any loader thread exists, so that a wrong dataset name is a parser
+        // error rather than an uncaught exception later.
+        size_t n_frames = 0;
+        try {
+            HDFDataReader reader(par.data_filename_template, par.hdf5_dataset_name);
+            n_frames = reader.no_frames();
+        } catch (const std::exception&) {
+            throw_error(filename, "cannot open the dataset " + par.hdf5_dataset_name + " in " +
+                                  par.data_filename_template + " (`h5ls -r` lists what is there)");
+        }
+        if(n_frames==0)
+            throw_error(filename, "the dataset " + par.hdf5_dataset_name + " in " +
+                                  par.data_filename_template + " holds no frames");
+
+        // Frames are numbered from 1, as XDS numbers them (frame n is dataset index n-1). Without
+        // LAST_FRAME, run to the end of the dataset: the file probe below would find the one file
+        // on every try and run off the end.
+        if(par.last_image==numeric_limits<size_t>::max())
+            par.last_image = n_frames;
     }
 
     if(par.last_image==numeric_limits<size_t>::max()) {

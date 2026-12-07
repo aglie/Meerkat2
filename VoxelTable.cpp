@@ -103,10 +103,19 @@ VoxelRunTable::VoxelRunTable(const ReconstructionParameters& par)
           n_rows(0), n_rejected(0)
 {
     buffer.reserve(buffer_rows);
-    writer.reset(new TableWriter(par.output_filename, 1u << 16));
+    {
+        // Created while the frame loader's first prefetch may be in flight; see hdf5_mutex().
+        std::lock_guard<std::recursive_mutex> lock(hdf5_mutex());
+        writer.reset(new TableWriter(par.output_filename, 1u << 16));
+    }
 }
 
-VoxelRunTable::~VoxelRunTable() = default;
+VoxelRunTable::~VoxelRunTable() {
+    // Closing the file is HDF5 work too. On the normal path no frame is being read by now, but
+    // when an exception unwinds out of the frame loop the loader's prefetch may still be running.
+    std::lock_guard<std::recursive_mutex> lock(hdf5_mutex());
+    writer.reset();
+}
 
 void VoxelRunTable::close_run(size_t v) {
     OpenRun& r = runs[v];
@@ -145,6 +154,8 @@ void VoxelRunTable::close_run(size_t v) {
 }
 
 void VoxelRunTable::flush_buffer() {
+    // Called inside the frame loop, while the next frame is being read on the prefetch thread.
+    std::lock_guard<std::recursive_mutex> lock(hdf5_mutex());
     writer->append(buffer);
     buffer.clear();
 }
@@ -156,6 +167,7 @@ void VoxelRunTable::finish(const ReconstructionParameters& par) {
 
     flush_buffer();
 
+    std::lock_guard<std::recursive_mutex> lock(hdf5_mutex());
     H5File& f = writer->file;
     writeVector<reciprocal_fractional_t, 3>(f, "lower_limits", const_cast<reciprocal_fractional_t*>(par.lower_limits));
     writeVector<reciprocal_fractional_t, 3>(f, "step_sizes", const_cast<reciprocal_fractional_t*>(par.step_sizes));
